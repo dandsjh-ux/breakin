@@ -259,6 +259,11 @@ export function buildWorld(scene, H, { quality = 'high', role = 'intruder' } = {
       if (L.l + 1 === c.l) floorRects = floorRects.flatMap(q => subtract(q, L.hole));
       if (L.l === c.l) ceilRects = ceilRects.flatMap(q => subtract(q, L.hole));
     }
+    for (const h of H.hatches) { // weak floor spots are drawn separately so they can break
+      const b = { x0: h.x - h.s / 2, x1: h.x + h.s / 2, z0: h.z - h.s / 2, z1: h.z + h.s / 2 };
+      if (h.l === c.l) floorRects = floorRects.flatMap(q => subtract(q, b));
+      if (h.l - 1 === c.l) ceilRects = ceilRects.flatMap(q => subtract(q, b));
+    }
     const fy = floorY(c.l);
     for (const q of floorRects) addRect('floor_' + c.floor, q.x0, q.x1, q.z0, q.z1, fy + 0.02, false, c.floor === 'tile' ? 1 : c.floor === 'wood' ? 3 : 1.5);
     if (c.l < H.levels - 1) for (const q of ceilRects) addRect(c.l === 0 ? 'ceil0' : 'ceil', q.x0, q.x1, q.z0, q.z1, fy + LEVEL_H - 0.01, true);
@@ -344,6 +349,16 @@ export function buildWorld(scene, H, { quality = 'high', role = 'intruder' } = {
       house.add(leaves);
     }
   }
+  // weak floor spots: one instanced patch of worn boards each (visible from above and below)
+  const hatchMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), lam(0x9a7a56, { map: TX.wood }), Math.max(1, H.hatches.length));
+  {
+    const m4 = new THREE.Matrix4();
+    H.hatches.forEach((h, i) => { const fy = floorY(h.l); m4.makeScale(h.s, 0.06, h.s); m4.setPosition(h.x, fy - 0.005, h.z); hatchMesh.setMatrixAt(i, m4); });
+    hatchMesh.count = H.hatches.length;
+    hatchMesh.userData = { type: 'hatch' }; house.add(hatchMesh); pickables.push(hatchMesh);
+  }
+  const brokenHatch = new THREE.Group(); house.add(brokenHatch);
+
   // porch light by the front door
   const front = H.openings.find(o => o.front);
   const porchBulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd090 }));
@@ -428,6 +443,26 @@ export function buildWorld(scene, H, { quality = 'high', role = 'intruder' } = {
   const api = {
     group, pickables, floorMeshes, ops, traps, goal, fuse, boundary, hemi, moon, setViewLevel,
     setOp(i, s) { updateOpening(ops[i], H.openings[i], s); },
+    // smash a weak floor spot: the patch goes, splintered boards ring the hole, debris lands below
+    setHatch(i, broken) {
+      if (!broken) return;
+      const h = H.hatches[i], m4 = new THREE.Matrix4();
+      m4.makeScale(0.001, 0.001, 0.001); m4.setPosition(0, -500, 0); hatchMesh.setMatrixAt(i, m4); hatchMesh.instanceMatrix.needsUpdate = true;
+      hatchMesh.computeBoundingSphere();
+      const wood = lam(0x6a4a2a), fy = floorY(h.l), r = h.s / 2;
+      for (let k = 0; k < 10; k++) { // jagged board ends around the rim
+        const side = k % 4, along = (Math.random() - 0.5) * h.s;
+        const b = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.18 + Math.random() * 0.2), wood);
+        const ox = side < 2 ? along : (side === 2 ? -r : r), oz = side < 2 ? (side === 0 ? -r : r) : along;
+        b.position.set(h.x + ox, fy - 0.02, h.z + oz); b.rotation.set((Math.random() - 0.5) * 0.8, Math.random() * 3, (Math.random() - 0.5) * 0.8);
+        brokenHatch.add(b);
+      }
+      for (let k = 0; k < 7; k++) { // debris on the floor below
+        const d = new THREE.Mesh(new THREE.BoxGeometry(0.5 + Math.random() * 0.4, 0.04, 0.12), wood);
+        d.position.set(h.x + (Math.random() - 0.5) * 1.4, floorY(h.l - 1) + 0.04, h.z + (Math.random() - 0.5) * 1.4); d.rotation.y = Math.random() * 3; d.rotation.z = (Math.random() - 0.5) * 0.3;
+        brokenHatch.add(d);
+      }
+    },
     addTrap(t, mine) {
       let m = traps.get(t.id);
       if (m) { trapGroup.remove(m.mesh); pickables.splice(pickables.indexOf(m.hit), 1); }
@@ -702,8 +737,8 @@ function makeTrap(t, mine) {
       break;
     }
   }
-  if (mine && t.armed) { // the defender always sees their own traps
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.48, 24), new THREE.MeshBasicMaterial({ color: 0x40ff80, transparent: true, opacity: 0.5, depthWrite: false }));
+  if (t.armed) { // the defender sees their traps ringed green; the intruder spots them ringed red
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.48, 24), new THREE.MeshBasicMaterial({ color: mine ? 0x40ff80 : 0xff3030, transparent: true, opacity: mine ? 0.5 : 0.75, depthWrite: false, fog: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; if (t.kind === 'tripwire') ring.scale.set(2.1, 0.7, 1); g.add(ring);
   }
   g.userData.hit = hit;

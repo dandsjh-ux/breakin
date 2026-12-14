@@ -15,8 +15,10 @@ export const ITEMS = {
   marbles:  { name: 'Marbles',         cost: 40,  on: 'floor',  key: '8', desc: 'Slippery and noisy. Slows them down.' },
   tripwire: { name: 'Tripwire Alarm',  cost: 90,  on: 'floor',  key: '9', desc: 'Calls the police sooner and reveals the intruder.' },
 };
-export const TIMES = { pick: 5, pickBolt: 8, pry: 3, pryBolt: 5.5, pryWindow: 4, cut: 4, pryBars: 9, fuse: 3, restore: 3, take: 2 };
-export const DMG = { crowbar: 20, bat: 25 };
+export const TIMES = { pick: 5, pickBolt: 8, pry: 3, pryBolt: 5.5, pryWindow: 4, cut: 4, pryBars: 9, fuse: 3, restore: 3, take: 2, smashFloor: 6, disarm: 2.5 };
+// the intruder is tougher and hits harder, so camping on the valuables is a losing bet for the homeowner
+export const DMG = { crowbar: 30, bat: 18 };
+export const MAXHP = { intruder: 150, defender: 100 };
 const REACH = 3.4;
 
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
@@ -45,6 +47,7 @@ export class Game {
     }));
     this.traps = [];
     this.nextTrap = 1;
+    this.hatches = this.house.hatches.map(() => false); // weak floor spots: smashed open?
     this.budget = BUDGET;
     this.power = true;
     this.police = null;
@@ -69,7 +72,7 @@ export class Game {
   addPlayer(id, role, name) {
     const sp = this.house.spawn[role];
     this.players[id] = {
-      id, role, name: name || role, x: sp.x, z: sp.z, l: sp.l, y: groundY(this.house, sp.l, sp.x, sp.z), ry: sp.ry, rx: 0, hp: 100, tool: role === 'intruder' ? 'crowbar' : 'bat',
+      id, role, name: name || role, x: sp.x, z: sp.z, l: sp.l, y: groundY(this.house, sp.l, sp.x, sp.z), ry: sp.ry, rx: 0, hp: MAXHP[role] || 100, tool: role === 'intruder' ? 'crowbar' : 'bat',
       flash: false, crouch: false, sprint: false, moving: false, stunUntil: 0, rootUntil: 0, slowUntil: 0, blindUntil: 0, slipUntil: 0,
       lastHit: -9, noiseT: 0,
     };
@@ -98,7 +101,9 @@ export class Game {
     const me = this.players[id];
     return {
       seed: this.seed, you: id, role: me && me.role, phase: this.phase, policeTime: this.policeTime, setupTime: this.setupTime,
-      ops: this.ops, traps: this.traps, budget: this.budget, power: this.power, decoys: this.decoys,
+      ops: this.ops, traps: this.traps, budget: this.budget, power: this.power, decoys: this.decoys, hatches: this.hatches,
+      setupLeft: this.setupLeft, police: this.police, entered: this.entered,
+      me: me && { x: me.x, z: me.z, y: me.y, l: me.l, ry: me.ry, hp: me.hp, tool: me.tool, ready: !!me.ready },
       players: Object.values(this.players).map(p => ({ id: p.id, role: p.role, name: p.name })),
     };
   }
@@ -178,12 +183,15 @@ export class Game {
           const t = this.traps.find(t => t.id === m.id);
           if (!t || !t.armed || dist2(t, p) > REACH * REACH || t.l !== p.l) return;
           t.armed = false; this.all({ t: 'trap', trap: t }); this.ev('disarm', { id: t.id, x: t.x, z: t.z });
+          this.noise(t.x, t.z, 2, 'metal', t.l);
         }
         break;
       }
 
       case 'actStart': { // a timed action began: loud ones make noise right away
         if (p.role !== 'intruder') return;
+        if (m.a === 'smashFloor') { const h = H.hatches[m.i]; if (h) { this.noise(h.x, h.z, 3, 'smash', h.l); this.ev('floorHit', { i: m.i }); } return; }
+        if (m.a === 'disarm') return;
         const o = H.openings[m.i];
         const x = o ? o.x : H.fuse.x, z = o ? o.z : H.fuse.z;
         if (m.a === 'pry' || m.a === 'pryBars') { this.noise(x, z, 2, 'pry', o ? o.l : 1); this.ev('prying', { i: m.i }); }
@@ -214,6 +222,23 @@ export class Game {
       if (!H.fuse || dist2(H.fuse, p) > REACH * REACH || p.l !== 1 || this.phase !== 'breakin') return;
       if (a === 'fuse' && p.role === 'intruder' && this.power) { this.power = false; this.ev('power', { on: false }); this.noise(H.fuse.x, H.fuse.z, 1, 'fuse'); }
       if (a === 'restore' && p.role === 'defender' && !this.power) { this.power = true; this.ev('power', { on: true }); }
+      return;
+    }
+    if (a === 'smashFloor') { // break through a weak floor spot, from above or from below
+      const h = H.hatches[m.i];
+      if (!h || this.hatches[m.i] || p.role !== 'intruder' || p.tool !== 'crowbar' || this.phase !== 'breakin') return;
+      if ((p.l !== h.l && p.l !== h.l - 1) || dist2(h, p) > 2.8 * 2.8) return;
+      this.hatches[m.i] = true;
+      this.all({ t: 'hatch', i: m.i, broken: true });
+      this.ev('floorBroken', { i: m.i });
+      this.noise(h.x, h.z, 3, 'smash', h.l);
+      return;
+    }
+    if (a === 'disarm') { // quietly take a trap apart with the crowbar
+      const t = this.traps.find(t => t.id === m.id);
+      if (!t || !t.armed || p.role !== 'intruder' || p.tool !== 'crowbar' || this.phase !== 'breakin') return;
+      if (dist2(t, p) > REACH * REACH || t.l !== p.l) return;
+      t.armed = false; this.all({ t: 'trap', trap: t }); this.ev('disarm', { id: t.id, x: t.x, z: t.z, quiet: true });
       return;
     }
     if (a === 'take') {

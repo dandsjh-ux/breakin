@@ -13,6 +13,18 @@ A 1v1 first-person three.js game. One player is the **intruder** trying to break
 - At least three floors: a **basement**, a ground floor and one or two upper floors, joined by interior **ladders**.
 - Ways in: front and back doors, ground-floor windows, small **basement windows**, a **cellar door** at the bottom of an outside stairwell, and upstairs windows reached by an outside **ladder** or **vines**.
 - A fuse box outside: cutting it kills the lights.
+- Every room above the basement has a patch of rotten floorboards. The intruder can smash through with the crowbar (loud) to drop down, or smash up through the ceiling and climb up.
+
+## Balance and information
+
+- The intruder has 150 health and the crowbar hits for 30; the homeowner has 100 and the bat hits for 18, so camping the valuables is risky.
+- No name tags: players can't spot each other through walls.
+- Traps show a red ring to the intruder. Hold E with the crowbar to disarm one quietly, or click to smash it.
+- Every noise the intruder makes (smashing, prying, decoys, traps) pins a sound tag on the homeowner's screen and map. Loud ones are red.
+
+## Disconnects
+
+If a player's connection drops or they close the page, the server holds their place for 60 seconds (20 in the lobby). Reopening the game or reconnecting picks the match up where they left off. The opponent is told when they drop and when they're back.
 
 ## Controls
 

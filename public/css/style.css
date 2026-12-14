@@ -76,7 +76,17 @@ kbd { background: #222a3a; border: 1px solid #3a445a; border-bottom-width: 3px; 
 #progress svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 #progress .bg { fill: none; stroke: rgba(255,255,255,.18); stroke-width: 4; }
 #progress .fg { fill: none; stroke: #ffd070; stroke-width: 4; stroke-dasharray: 100.5; stroke-dashoffset: 100.5; stroke-linecap: round; }
-#noise { position: absolute; left: 50%; top: 50%; }
+#noise { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.stag { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.stag span { background: rgba(120,70,10,.85); color: #ffe0b0; font-size: 11px; font-weight: 800; letter-spacing: 1px; padding: 2px 7px; border-radius: 4px; white-space: nowrap; }
+.stag b { width: 14px; height: 14px; border-radius: 50%; background: #ffaa40; box-shadow: 0 0 0 0 rgba(255,170,64,.7); animation: stagPulse 1s infinite; order: 2; }
+.stag.loud span { background: rgba(170,10,10,.9); color: #fff; font-size: 12px; }
+.stag.loud b { width: 18px; height: 18px; background: #ff2a2a; box-shadow: 0 0 0 0 rgba(255,40,40,.8); }
+.stag.edge { transform: translate(-50%, -50%) scale(.9); }
+@keyframes stagPulse { 0% { box-shadow: 0 0 0 0 rgba(255,50,50,.8); } 100% { box-shadow: 0 0 0 16px rgba(255,50,50,0); } }
+#reconnect { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 60; background: rgba(150,20,20,.92); color: #fff; font-weight: 800; padding: 8px 18px; border-radius: 8px; letter-spacing: .5px; display: none; }
+#reconnect.on { display: block; animation: blink 1.2s infinite; }
+@keyframes blink { 50% { opacity: .55; } }
 .ping { position: absolute; width: 60px; height: 14px; margin: -7px 0 0 -30px; border-radius: 50%; border-top: 4px solid #ff3a3a; filter: drop-shadow(0 0 6px #f00); }
 .ping span { position: absolute; top: -26px; left: 0; right: 0; text-align: center; font-size: 11px; font-weight: 800; color: #ff7070; letter-spacing: 1px; }
 #bottom { position: absolute; left: 0; right: 0; bottom: 12px; display: flex; align-items: flex-end; justify-content: center; gap: 18px; padding: 0 14px; }

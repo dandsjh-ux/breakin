@@ -1,8 +1,8 @@
 // Break In: client. Menus, networking (online or local practice), first-person controls for
 // keyboard+mouse and touch, interaction, HUD and the render loop.
 import * as THREE from 'three';
-import { generateHouse, insideHouse, roomAt, openingBox, passable, walkable, groundY, floorY, FOUND, LEVEL_H } from '../shared/house.js';
-import { Game, ITEMS, TIMES, BUDGET } from '../shared/game.js';
+import { generateHouse, insideHouse, roomAt, openingBox, hatchBox, passable, walkable, groundY, floorY, FOUND, LEVEL_H } from '../shared/house.js';
+import { Game, ITEMS, TIMES, BUDGET, MAXHP } from '../shared/game.js';
 import { buildWorld, makeGhost } from './world.js';
 import { makeAvatar, makeViewModel } from './avatar.js';
 import { initAudio, sfx, step, setListener, updateAmbience, say, setSubtitleEl, setNarration, setVolume } from './audio.js';
@@ -61,17 +61,26 @@ const raycaster = new THREE.Raycaster();
 const tmpV = new THREE.Vector3();
 
 // ---------------------------------------------------------------- networking
+// a dropped or closed game can be resumed: the server holds our place for a minute
+const RESUME_KEY = 'breakin.resume';
+function saveResume() { if (!S.token) return; try { localStorage.setItem(RESUME_KEY, JSON.stringify({ token: S.token, t: Date.now() })); } catch { } }
+function loadResume() { try { const r = JSON.parse(localStorage.getItem(RESUME_KEY) || 'null'); return r && Date.now() - r.t < 70000 ? r.token : null; } catch { return null; } }
+function clearResume() { try { localStorage.removeItem(RESUME_KEY); } catch { } }
 class OnlineNet {
   constructor(onOpen) {
     const url = location.origin.replace(/^http/, 'ws') + '/ws';
     this.queue = [];
+    const tok = S.reconnecting ? S.token : loadResume();
     this.ws = new WebSocket(url);
-    this.ws.onopen = () => { for (const m of this.queue) this.ws.send(JSON.stringify(m)); this.queue = []; onOpen && onOpen(); };
+    this.ws.onopen = () => {
+      if (tok) this.ws.send(JSON.stringify({ t: 'resume', token: tok }));
+      for (const m of this.queue) this.ws.send(JSON.stringify(m)); this.queue = []; onOpen && onOpen();
+    };
     this.ws.onmessage = e => { try { S.inbox.push(JSON.parse(e.data)); } catch { } };
     this.ws.onclose = () => { if (S.net === this) netLost(); };
     this.ws.onerror = () => { };
   }
-  send(m) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); else if (this.ws.readyState === 0) this.queue.push(m); }
+  send(m) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); else if (this.ws.readyState === 0 && m.t !== 'pos') this.queue.push(m); }
   tick() { }
   close() { try { this.ws.close(); } catch { } }
 }
@@ -98,10 +107,22 @@ class LocalNet {
   close() { }
 }
 function netLost() {
+  if ((S.mode === 'match' && S.phase !== 'over') || S.mode === 'lobby') { startReconnect(); return; }
   if (S.mode === 'menu') { $('netStatus').textContent = 'Could not reach the game server. Practice mode still works.'; return; }
   toast('Connection lost.');
   showMenu();
 }
+function startReconnect() {
+  if (!S.reconnecting) { S.reconnecting = Date.now(); reconnectBanner(true); }
+  if (Date.now() - S.reconnecting > 60000) { S.reconnecting = 0; reconnectBanner(false); clearResume(); toast('Could not reconnect.'); showMenu(); return; }
+  setTimeout(() => { if (S.reconnecting) S.net = new OnlineNet(null); }, 1500);
+}
+function reconnectBanner(on) {
+  let b = document.getElementById('reconnect');
+  if (!b) { b = document.createElement('div'); b.id = 'reconnect'; b.textContent = 'Connection lost. Reconnecting…'; document.body.appendChild(b); }
+  b.classList.toggle('on', on);
+}
+addEventListener('online', () => { if (S.reconnecting && S.net && S.net.ws && S.net.ws.readyState > 1) S.net = new OnlineNet(null); });
 function connectOnline(then) {
   if (S.net && !S.net.local && S.net.ws.readyState <= 1) { then(); return; }
   if (S.net) S.net.close();
@@ -116,6 +137,8 @@ function hideScreens() { showScreen(null); }
 let menuWorld = null, menuT = 0;
 function showMenu() {
   if (S.net) { S.net.send({ t: 'leave' }); if (S.net.local) S.net = null; }
+  if (S.mode === 'match' || S.mode === 'lobby') clearResume(); // leaving on purpose (not the first menu at start-up)
+  S.reconnecting = 0; reconnectBanner(false);
   S.mode = 'menu'; S.solo = null;
   $('hud').classList.add('hidden'); $('touch').classList.add('hidden');
   if (document.pointerLockElement) document.exitPointerLock();
@@ -194,7 +217,7 @@ function teardownMatch() {
   if (S.world) { S.world.dispose(); S.world = null; }
   if (S.remote) { scene.remove(S.remote.group); S.remote = null; }
   if (S.ghost) { scene.remove(S.ghost); S.ghost = null; }
-  S.H = null; S.traps.clear(); S.noises = []; S.marks = []; S.hold = null;
+  S.H = null; S.traps.clear(); S.noises = []; S.marks = []; S.hold = null; S.hatches = null; S.climb = null; S.perch = null;
 }
 function beginMatch(m) {
   if (menuWorld) { menuWorld.dispose(); menuWorld = null; }
@@ -203,7 +226,7 @@ function beginMatch(m) {
   S.H = generateHouse(m.seed);
   S.ops = m.ops.map(o => ({ ...o }));
   S.budget = m.budget; S.power = m.power; S.policeTime = m.policeTime; S.setupTime = m.setupTime; S.setup = m.setupTime;
-  S.police = null; S.decoys = m.decoys; S.ready = false; S.lastHp = 100; S.lowSaid = false; S.goalSpotted = false; S.knownTraps = new Set();
+  S.police = null; S.decoys = m.decoys; S.ready = false; S.lastHp = MAXHP[m.role] || 100; S.lowSaid = false; S.goalSpotted = false; S.knownTraps = new Set();
   S.visited = new Set(); S.said = {}; S.results = null;
   S.world = buildWorld(scene, S.H, { quality: settings.quality, role: S.role });
   S.ops.forEach((s, i) => S.world.setOp(i, s));
@@ -213,7 +236,7 @@ function beginMatch(m) {
   const sp = S.H.spawn[S.role];
   S.colsByLevel = Array.from({ length: S.H.levels }, (_, l) => S.H.colliders.filter(c => c.l === l));
   S.climb = null; S.perch = null;
-  Object.assign(S.me, { l: sp.l, y: groundY(S.H, sp.l, sp.x, sp.z), x: sp.x, z: sp.z, yaw: S.role === 'intruder' ? Math.atan2(sp.x, sp.z) : sp.ry, pitch: 0, hp: 100, crouch: false, sprint: false, flash: false, stun: false, root: false, slow: false, blind: false, slip: false });
+  Object.assign(S.me, { l: sp.l, y: groundY(S.H, sp.l, sp.x, sp.z), x: sp.x, z: sp.z, yaw: S.role === 'intruder' ? Math.atan2(sp.x, sp.z) : sp.ry, pitch: 0, hp: MAXHP[S.role] || 100, crouch: false, sprint: false, flash: false, stun: false, root: false, slow: false, blind: false, slip: false });
   S.pendingLobby = null;
   S.me.tool = S.role === 'intruder' ? 'crowbar' : 'bat';
   const other = m.players.find(p => p.id !== m.you);
@@ -242,11 +265,28 @@ function beginMatch(m) {
   viewModel.setTool(S.me.tool, S.role === 'intruder' ? 0x1a1a1e : 0xc89a7a);
   updateObjective();
   if (!isTouch) lockPointer();
+  // weak floor spots already smashed
+  S.hatches = (m.hatches || S.H.hatches.map(() => false)).slice();
+  S.hatches.forEach((b, i) => b && S.world.setHatch(i, true));
+  rebuildDyn();
+  if (m.resume && m.me) { // back after a disconnect: pick up exactly where we were
+    const r = m.me;
+    Object.assign(S.me, { x: r.x, z: r.z, y: r.y ?? groundY(S.H, r.l, r.x, r.z), l: r.l ?? 1, yaw: r.ry ?? S.me.yaw, hp: r.hp ?? 100, tool: r.tool || S.me.tool });
+    S.lastHp = S.me.hp;
+    S.setup = m.setupLeft ?? S.setup; S.police = m.police ?? null;
+    if (r.ready || S.phase !== 'setup') { S.ready = true; $('readyBtn').classList.add('hidden'); }
+    S.world.boundary.visible = S.role === 'intruder' && S.phase === 'setup';
+    viewModel.setTool(S.me.tool, S.role === 'intruder' ? 0x1a1a1e : 0xc89a7a); refreshToolbar();
+    S.reconnecting = 0; reconnectBanner(false);
+    updateObjective();
+    return;
+  }
   say(S.role === 'defender' ? 'setup_def' : 'setup_int', { priority: 2 });
   setTimeout(() => S.mode === 'match' && S.phase === 'setup' && say(S.role === 'defender' ? 'setup_def_tip' : 'setup_int_tip'), 400);
 }
 function rebuildDyn() {
   S.dyn = S.H.openings.filter((o, i) => !passable(o, S.ops[i]) || !walkable(o)).map(openingBox);
+  if (S.hatches) S.H.hatches.forEach((h, i) => { if (S.hatches[i]) S.dyn.push(hatchBox(h)); });
 }
 function updateObjective() {
   let t;
@@ -514,6 +554,7 @@ function computeFocus() {
   else if (u.type === 'fuse') S.focus = { type: 'fuse', dist };
   else if (u.type === 'goal') S.focus = { type: 'goal', dist };
   else if (u.type === 'trap') { const t = S.traps.get(u.id); if (t) S.focus = { type: 'trap', id: u.id, dist, trap: t }; }
+  else if (u.type === 'hatch' && h.instanceId != null && h.instanceId < S.H.hatches.length) S.focus = { type: 'hatch', i: h.instanceId, dist };
   else if (u.type === 'player') S.focus = { type: 'player', dist };
 }
 function spotGoal() { S.goalSpotted = true; say('goal_spotted', { priority: 2 }); toast(`Spotted: ${S.H.goal.name}`); }
@@ -590,10 +631,16 @@ function promptFor() {
       else lines.push(`<span class="dim">${H.goal.name}</span>`);
     } else if (f.type === 'trap') {
       const t = f.trap, name = ITEMS[t.kind].name;
-      if (intr && t.armed && !me.flash && !S.power && !S.knownTraps.has(t.id)) { /* too dark to notice */ }
-      else if (intr && t.armed && me.tool === 'crowbar' && breakin) lines.push(kk('LMB', `Smash the ${name}`));
+      if (intr && t.armed && me.tool === 'crowbar' && breakin) { hold = { a: 'disarm', i: t.id, id: t.id, time: TIMES.disarm, label: `Disarm the ${name} (quiet)` }; lines.push(kk('LMB', `Smash it (loud)`)); }
+      else if (intr && t.armed && breakin) lines.push(`<span class="warn">${name}</span> <span class="dim">Crowbar [1] disarms it.</span>`);
       else if (!intr && S.phase === 'setup') lines.push(`${name}  ` + kk('X', 'Sell back'));
       else lines.push(`<span class="dim">${name}${t.armed ? '' : ' (sprung)'}</span>`);
+    } else if (f.type === 'hatch') {
+      const broken = S.hatches[f.i], above = me.l === H.hatches[f.i].l;
+      if (broken) { /* the hole: climbing is offered below */ }
+      else if (intr && breakin && me.tool === 'crowbar') hold = { a: 'smashFloor', i: f.i, time: TIMES.smashFloor, label: above ? 'Smash through the floor (LOUD)' : 'Smash up through the ceiling (LOUD)' };
+      else if (intr && breakin) lines.push('<span class="dim">Rotten boards. Crowbar [1] smashes through.</span>');
+      else lines.push('<span class="dim">Rotten floorboards</span>');
     } else if (f.type === 'player') {
       if (me.tool === 'crowbar' || me.tool === 'bat') lines.push(breakin ? kk('LMB', 'Attack') : '<span class="dim">Not yet…</span>');
     }
@@ -618,13 +665,15 @@ function updateHold(dt, hold, mvOpt) {
     if (S.hold.tick <= 0) {
       S.hold.tick = 0.55;
       const a = S.hold.a, pos = S.hold.i != null ? S.H.openings[S.hold.i] : null;
-      if (a === 'pick') sfx('click', null, 0.6); else if (a === 'cut') sfx('cut', null, 0.6); else if (a === 'pry' || a === 'pryBars') sfx('pry', null, 0.6); else sfx('click', null, 0.4);
+      if (a === 'smashFloor') { sfx('wood', null, 0.9); viewModel.swing(); S.hold.tick = 0.7; }
+      else if (a === 'disarm') sfx('metal', null, 0.3);
+      else if (a === 'pick') sfx('click', null, 0.6); else if (a === 'cut') sfx('cut', null, 0.6); else if (a === 'pry' || a === 'pryBars') sfx('pry', null, 0.6); else sfx('click', null, 0.4);
     }
     const p = Math.min(1, S.hold.t / S.hold.time);
     $('progress').style.display = 'block';
     $('progressArc').style.strokeDashoffset = 100.5 * (1 - p);
     if (p >= 1) {
-      S.net.send({ t: 'act', a: S.hold.a, i: S.hold.i });
+      S.net.send({ t: 'act', a: S.hold.a, i: S.hold.i, id: S.hold.id });
       S.hold = null; S.holdBlocked = true; viewModel.working(false);
     }
   } else $('progress').style.display = 'none';
@@ -698,6 +747,7 @@ function movePlayer(dt) {
 
 // ---------------------------------------------------------------- floors, ladders, climbing
 function levelAtY(y) { return y < FOUND - 0.3 ? 0 : Math.min(S.H.levels - 1, 1 + Math.floor((y - FOUND + 0.3) / LEVEL_H)); }
+const NOISE_T = 5;
 const near = (a, b, r) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2 < r * r;
 // what E does here that moves you between floors or in/out of the house
 function moveOption() {
@@ -716,6 +766,11 @@ function moveOption() {
     const hc = { x: (L.hole.x0 + L.hole.x1) / 2, z: (L.hole.z0 + L.hole.z1) / 2 };
     if (me.l === L.l + 1 && near(me, hc, 1.5)) opts.push({ d: hc, label: 'Climb down the ladder', go: () => startClimb({ ...L.bottom, l: L.l }, 1.1) });
   }
+  H.hatches.forEach((h, i) => {
+    if (!S.hatches[i]) return;
+    if (me.l === h.l && near(me, h, 1.35)) opts.push({ d: h, label: 'Drop down through the hole', go: () => startClimb({ x: h.x, z: h.z, l: h.l - 1 }, 0.7) });
+    if (me.l === h.l - 1 && near(me, h, 1.2)) opts.push({ d: h, label: 'Climb up through the hole', go: () => startClimb({ ...h.up, l: h.l }, 1.6) });
+  });
   for (const C of H.climbs) {
     const what = C.kind === 'ladder' ? 'ladder' : 'vines';
     const open = passable(H.openings[C.op], S.ops[C.op]);
@@ -770,11 +825,18 @@ function updateClimb(dt) {
 // ---------------------------------------------------------------- messages
 function handle(m) {
   switch (m.t) {
-    case 'hello': S.myId = m.id; break;
+    case 'hello':
+      S.myId = m.id; S.token = m.token;
+      if (m.resumed) { S.reconnecting = 0; reconnectBanner(false); if (S.mode === 'match') toast('Reconnected.'); }
+      break;
+    case 'resumeFail':
+      clearResume();
+      if (S.reconnecting) { S.reconnecting = 0; reconnectBanner(false); toast('The match could not be resumed.'); showMenu(); }
+      break;
     case 'error': $('netStatus').textContent = m.msg; toast(m.msg); break;
-    case 'lobby': showLobby(m); break;
+    case 'lobby': showLobby(m); if (S.net && !S.net.local) saveResume(); break;
     case 'left': break;
-    case 'state': beginMatch(m); break;
+    case 'state': beginMatch(m); if (S.net && !S.net.local) saveResume(); break;
     case 'snap': onSnap(m); break;
     case 'op': {
       const i = m.i; delete m.t; delete m.i;
@@ -782,9 +844,10 @@ function handle(m) {
       break;
     }
     case 'trap': S.traps.set(m.trap.id, m.trap); S.world && S.world.addTrap(m.trap, S.role === 'defender'); if (!m.trap.armed) S.knownTraps.add(m.trap.id); break;
+    case 'hatch': S.hatches[m.i] = true; S.world && S.world.setHatch(m.i, true); rebuildDyn(); break;
     case 'trapGone': S.traps.delete(m.id); S.world && S.world.removeTrap(m.id); break;
     case 'budget': S.budget = m.budget; refreshToolbar(); break;
-    case 'noise': if (S.role === 'defender') S.noises.push({ x: m.x, z: m.z, l: m.l ?? 1, lvl: m.lvl, kind: m.kind, t: 2.6 }); break;
+    case 'noise': if (S.role === 'defender') { S.noises.push({ x: m.x, z: m.z, l: m.l ?? 1, lvl: m.lvl, kind: m.kind, t: NOISE_T }); if (S.noises.length > 8) S.noises.shift(); } break;
     case 'ev': onEvent(m); break;
     case 'over': onOver(m); break;
     case 'rematchVote': $('resHint').textContent = m.votes >= 2 ? 'Starting…' : `${m.votes}/2 want a rematch (roles swap)`; break;
@@ -804,7 +867,7 @@ function onSnap(m) {
       S.lastHp = p.hp; me.hp = p.hp;
       if (p.stun && !me.stun) { say('stun_def', { priority: 2 }); }
       me.stun = p.stun; me.root = p.root; me.slow = p.slow; me.blind = p.blind; me.slip = p.slip;
-      if (me.hp < 35 && !S.lowSaid && me.hp > 0) { S.lowSaid = true; say(S.role === 'intruder' ? 'low_int' : 'low_def'); }
+      if (me.hp < 0.35 * (MAXHP[S.role] || 100) && !S.lowSaid && me.hp > 0) { S.lowSaid = true; say(S.role === 'intruder' ? 'low_int' : 'low_def'); }
     } else if (S.remote) {
       S.remote.setState(p);
       S.remote.reveal(S.role === 'defender' && S.reveal);
@@ -864,6 +927,10 @@ function onEvent(m) {
     case 'neighbor': say('neighbor', { priority: 3 }); break;
     case 'police': say('police_' + m.left, { priority: 3 }); break;
     case 'taken': sfx('pickup', null, 0.9); break;
+    case 'floorHit': { const h = S.H.hatches[m.i]; sfx('wood', h, 1.1, 45); if (D) say('pry_def', { cooldown: 20 }); break; }
+    case 'floorBroken': { const h = S.H.hatches[m.i]; sfx('crack', h, 1.3, 55); sfx('wood', h, 1, 45); if (D) say('smash_def', { cooldown: 15 }); break; }
+    case 'away': toast(`Opponent disconnected. Waiting up to ${m.secs || 60}s for them…`); break;
+    case 'back': toast('Opponent reconnected.'); break;
   }
 }
 function onOver(m) {
@@ -913,7 +980,7 @@ function updateHud(dt) {
     if (S.police != null) { ph.textContent = 'POLICE ARRIVE IN'; tm.textContent = fmt(S.police); tm.classList.add('police'); if (S.police < 30) tm.classList.add('urgent'); sub.textContent = ''; }
     else { ph.textContent = 'BREAK-IN'; tm.textContent = '--:--'; sub.textContent = 'Police not called yet'; }
   } else if (S.phase === 'over') { ph.textContent = 'MATCH OVER'; }
-  $('hpfill').style.width = S.me.hp + '%';
+  $('hpfill').style.width = (100 * S.me.hp / (MAXHP[S.role] || 100)) + '%';
   const fx = [];
   if (S.me.root) fx.push('PINNED'); if (S.me.slow) fx.push('SLOWED'); if (S.me.blind) fx.push('BLINDED'); if (S.me.slip) fx.push('SLIPPING');
   if (S.me.crouch) fx.push('CROUCHED'); if (S.me.sprint) fx.push('RUNNING');
@@ -925,19 +992,26 @@ function updateHud(dt) {
   document.getElementById('tbCrouch').classList.toggle('on', S.me.crouch);
   document.getElementById('tbSprint').classList.toggle('on', touch.sprint);
   document.getElementById('tbZoom').classList.toggle('on', !!touch.zoom);
-  // noise pings
+  // sound tags: a red marker pinned where each noise came from (on the edge of the screen if it is behind you)
   const nz = $('noise'); nz.innerHTML = '';
-  const R = Math.min(innerWidth, innerHeight) * 0.22;
+  const Wd = innerWidth, Ht = innerHeight, pad = 46;
   for (const n of S.noises) {
     n.t -= dt;
-    const dx = n.x - S.me.x, dz = n.z - S.me.z, d = Math.hypot(dx, dz);
-    const lx = dx * Math.cos(S.me.yaw) - dz * Math.sin(S.me.yaw), lf = -dx * Math.sin(S.me.yaw) - dz * Math.cos(S.me.yaw);
-    const a = Math.atan2(lx, lf);
-    const e = document.createElement('div'); e.className = 'ping';
-    e.style.transform = `translate(${Math.sin(a) * R}px, ${-Math.cos(a) * R}px) rotate(${a}rad) scale(${0.7 + n.lvl * 0.25})`;
-    e.style.opacity = Math.min(1, n.t);
+    const d = Math.hypot(n.x - S.me.x, n.z - S.me.z);
+    tmpV.set(n.x, floorY(n.l) + 1.2, n.z).project(camera);
+    let sx = (tmpV.x + 1) / 2 * Wd, sy = (1 - tmpV.y) / 2 * Ht;
+    const behind = tmpV.z > 1;
+    let edge = behind || sx < pad || sx > Wd - pad || sy < pad || sy > Ht - pad;
+    if (edge) { // push to the screen edge in the right direction
+      let vx = sx - Wd / 2, vy = sy - Ht / 2; if (behind) { vx = -vx; vy = -vy; }
+      if (Math.abs(vx) < 1 && Math.abs(vy) < 1) vy = 1;
+      const k = Math.min((Wd / 2 - pad) / Math.abs(vx || 1e-6), (Ht / 2 - pad) / Math.abs(vy || 1e-6));
+      sx = Wd / 2 + vx * k; sy = Ht / 2 + vy * k;
+    }
+    const e = document.createElement('div'); e.className = 'stag' + (n.lvl >= 2 ? ' loud' : '') + (edge ? ' edge' : '');
+    e.style.left = sx + 'px'; e.style.top = sy + 'px'; e.style.opacity = Math.min(1, n.t);
     const fl = n.l > S.me.l ? ' ▲' : n.l < S.me.l ? ' ▼' : '';
-    e.innerHTML = `<span>${n.kind.toUpperCase()} ${Math.round(d)}m${fl}</span>`;
+    e.innerHTML = `<b></b><span>${n.kind.toUpperCase()} · ${Math.round(d)}m${fl}</span>`;
     nz.appendChild(e);
   }
   S.noises = S.noises.filter(n => n.t > 0);
@@ -993,7 +1067,6 @@ function drawMinimap() {
   // traps
   for (const t of S.traps.values()) {
     if ((t.l ?? 1) !== VL) continue;
-    if (!D && !S.knownTraps.has(t.id)) continue;
     const [a, b] = P(t.x, t.z);
     c.fillStyle = t.armed ? '#ff5050' : '#666';
     c.beginPath(); c.arc(a, b, 2.5, 0, 7); c.fill();
@@ -1003,7 +1076,18 @@ function drawMinimap() {
   // marks
   for (const m of S.marks) { const [a, b] = P(m.x, m.z); c.strokeStyle = '#ff9a40'; c.lineWidth = 2; c.beginPath(); c.moveTo(a - 3, b - 3); c.lineTo(a + 3, b + 3); c.moveTo(a + 3, b - 3); c.lineTo(a - 3, b + 3); c.stroke(); }
   // noises
-  if (D) for (const n of S.noises) { const [a, b] = P(n.x, n.z); c.strokeStyle = `rgba(255,60,60,${Math.min(1, n.t)})`; c.lineWidth = 2; c.beginPath(); c.arc(a, b, 4 + (2.6 - n.t) * 6, 0, 7); c.stroke(); }
+  // weak floor spots on this floor (and holes above you)
+  H.hatches.forEach((h, i) => {
+    if (h.l !== VL && !(S.hatches[i] && h.l - 1 === VL)) return;
+    const [a, b] = P(h.x, h.z); c.fillStyle = S.hatches[i] ? '#ff5030' : 'rgba(160,120,80,.8)'; c.fillRect(a - 2.5, b - 2.5, 5, 5);
+  });
+  // sound tags: a red pulse where each noise came from
+  if (D) for (const n of S.noises) {
+    const [a, b] = P(n.x, n.z), age = NOISE_T - n.t, al = Math.min(1, n.t);
+    c.strokeStyle = n.lvl >= 2 ? `rgba(255,50,50,${al})` : `rgba(255,170,60,${al})`; c.lineWidth = 2;
+    c.beginPath(); c.arc(a, b, 3 + (age % 1.2) * 9, 0, 7); c.stroke();
+    c.fillStyle = n.lvl >= 2 ? `rgba(255,50,50,${al})` : `rgba(255,170,60,${al})`; c.beginPath(); c.arc(a, b, 3, 0, 7); c.fill();
+  }
   // remote (revealed, or in setup for the homeowner watching the street)
   if (S.remote && D && S.reveal) { const p = S.remote.group.position, [a, b] = P(p.x, p.z); c.fillStyle = '#ff3030'; c.beginPath(); c.arc(a, b, 4, 0, 7); c.fill(); }
   // which floor
@@ -1043,6 +1127,7 @@ function frame(now) {
 function tickFrame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
   if (S.net) S.net.tick(dt);
+  if (S.net && !S.net.local && !S.reconnecting && (S.mode === 'match' || S.mode === 'lobby') && S.net.ws.readyState === 1) { S.resumeT = (S.resumeT || 0) - dt; if (S.resumeT <= 0) { S.resumeT = 5; saveResume(); } }
   while (S.inbox.length) handle(S.inbox.shift());
 
   if (S.mode === 'match' && S.world) {
@@ -1085,7 +1170,7 @@ function tickFrame(now) {
     // ambience
     setListener(me.x, me.z, me.yaw);
     const indoor = insideHouse(S.H, me.x, me.z, -0.2) || (me.l !== 1 && S.perch == null) ? 1 : 0;
-    updateAmbience(dt, { indoor, siren: S.police != null ? Math.max(0, Math.min(1, 1 - S.police / 75)) : (S.phase === 'over' && S.results === 'police' ? 1 : 0), low: me.hp > 0 && me.hp < 35 && S.phase === 'breakin' });
+    updateAmbience(dt, { indoor, siren: S.police != null ? Math.max(0, Math.min(1, 1 - S.police / 75)) : (S.phase === 'over' && S.results === 'police' ? 1 : 0), low: me.hp > 0 && me.hp < 0.35 * (MAXHP[S.role] || 100) && S.phase === 'breakin' });
     S.world.update(dt, t, camera.position);
     // lightning
     S.lightningT -= dt;

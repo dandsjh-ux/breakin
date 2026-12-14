@@ -83,12 +83,8 @@ export function makeAvatar(role, name) {
   const tgt = new THREE.Object3D(); tgt.position.set(0.15, 1.2, -5); g.add(tgt); spot.target = tgt;
   const beam = new THREE.Mesh(new THREE.ConeGeometry(1.2, 6, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xfff0c0, transparent: true, opacity: 0.05, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
   beam.rotation.x = -Math.PI / 2; beam.position.set(0.15, 1.45, -3.2); g.add(beam);
-  // name tag
-  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
-  const x = c.getContext('2d'); x.font = 'bold 30px system-ui, sans-serif'; x.textAlign = 'center';
-  x.fillStyle = 'rgba(0,0,0,.5)'; x.fillRect(28, 12, 200, 42); x.fillStyle = intr ? '#ff7070' : '#80c8ff'; x.fillText(name.slice(0, 14), 128, 44);
-  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
-  tag.scale.set(1.2, 0.3, 1); tag.position.y = 2.15; g.add(tag);
+  // no name tags: players must not be able to spot each other through walls
+  const tag = null;
   // "revealed" outline: a red silhouette drawn on top of walls
   const ghostMat = new THREE.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0.45, depthTest: false });
   const ghost = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.85, 0.35), ghostMat); ghost.position.y = 0.93; ghost.renderOrder = 10; ghost.visible = false; g.add(ghost);

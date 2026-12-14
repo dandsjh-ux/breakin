@@ -213,6 +213,34 @@ export function generateHouse(seed) {
     }
   }
 
+  // weak floor spots: one patch of rotten boards in every room above the basement. The intruder can
+  // smash through from above (and drop down) or from below (and climb up).
+  const HATCH = 1.2;
+  const hatches = [];
+  for (const c of cells) {
+    if (c.l < 1) continue;
+    const ladderHole = h => ladders.some(L => (L.l + 1 === c.l || L.l + 2 === c.l) && h.x + HATCH / 2 + 0.6 > L.hole.x0 && h.x - HATCH / 2 - 0.6 < L.hole.x1 && h.z + HATCH / 2 + 0.6 > L.hole.z0 && h.z - HATCH / 2 - 0.6 < L.hole.z1);
+    let spot = null;
+    for (let t = 0; t < 160 && !spot; t++) {
+      zoneK = t < 80 ? 1 : t < 120 ? 0.6 : 0.3;
+      const h = { x: c.x + range(-2.1, 2.1), z: c.z + range(-2.1, 2.1) };
+      if (ladderHole(h) || inZone(c.l, h.x, h.z, 1.0)) continue;
+      // below: keep off doorways (relaxed later), and never stack over another weak spot
+      if (hatches.some(q => q.l === c.l - 1 && Math.hypot(q.x - h.x, q.z - h.z) < 2.0)) continue;
+      if (t < 100 && inZone(c.l - 1, h.x, h.z, 0.9)) continue;
+      spot = h;
+    }
+    if (!spot) continue;
+    // where you come up: a step from the hole toward the middle of the room
+    let ux = c.x - spot.x, uz = c.z - spot.z; const ul = Math.hypot(ux, uz);
+    if (ul < 0.3) { ux = 1; uz = 0; } else { ux /= ul; uz /= ul; }
+    const up = { x: spot.x + ux * 1.15, z: spot.z + uz * 1.15 };
+    hatches.push({ i: hatches.length, l: c.l, cell: c.id, below: c.id - perLevel, x: spot.x, z: spot.z, s: HATCH, up });
+    clear[c.l].push({ x: spot.x, z: spot.z, r: 1.0 }, { x: up.x, z: up.z, r: 0.6 });
+    clear[c.l - 1].push({ x: spot.x, z: spot.z, r: 0.95 });
+  }
+  zoneK = 1;
+
   // outside climbs: ladders and vine trellises up to upper-floor windows
   const climbs = [];
   {
@@ -292,13 +320,13 @@ export function generateHouse(seed) {
     return (px - z.x) ** 2 + (pz - z.z) ** 2 < z.r * z.r;
   });
   // goal pedestal first
-  let goal = null;
-  for (let t = 0; t < 80 && !goal; t++) {
-    const b = { l: gl, x: goalCell.x + range(-1.7, 1.7), z: goalCell.z + range(-1.7, 1.7), w: 0.6, d: 0.6 };
-    if (hitsZone(b)) continue;
-    goal = { x: b.x, z: b.z };
+  let goal = null, best = -1e9;
+  for (let t = 0; t < 160; t++) { // the spot furthest from doorways, ladders and weak floor
+    const x = goalCell.x + range(-2.0, 2.0), z = goalCell.z + range(-2.0, 2.0);
+    const score = Math.min(...clear[gl].map(q => Math.hypot(q.x - x, q.z - z) - q.r - 0.45));
+    if (score > best) { best = score; goal = { x, z }; }
+    if (score > 0.4) break;
   }
-  if (!goal) goal = { x: goalCell.x, z: goalCell.z };
   Object.assign(goal, { room: goalCell.id, l: gl, name: pick(GOAL_NAMES), y: floorY(gl) + 1.15 });
   furniture.push({ kind: 'pedestal', l: gl, x: goal.x, z: goal.z, w: 0.6, d: 0.6, h: 1.0, color: 0x2a2a30, rot: 0, room: goalCell.id });
   clear[gl].push({ x: goal.x, z: goal.z, r: 1.1 });
@@ -417,7 +445,7 @@ export function generateHouse(seed) {
   };
 
   return {
-    seed, cols, rows, levels, W, D, x0, z0, cells, edges, openings, walls, furniture, goal, fuse, ladders, climbs, cellar, caseZone,
+    seed, cols, rows, levels, W, D, x0, z0, cells, edges, openings, walls, furniture, goal, fuse, ladders, climbs, cellar, caseZone, hatches,
     lot, street, world, path, drive, trees, bushes, neighbors, lamps, flicker, car, mailbox,
     colliders, spawn, frontCell, goalCell: goalCell.id, perLevel,
   };
@@ -439,6 +467,11 @@ export function groundY(h, l, x, z) {
 }
 
 // collider box for an opening (blocks the hole while it cannot be walked through)
+// collider for a smashed floor spot (so you do not walk into the hole by accident)
+export function hatchBox(h) {
+  const r = h.s / 2;
+  return { l: h.l, x0: h.x - r, x1: h.x + r, z0: h.z - r, z1: h.z + r };
+}
 export function openingBox(o) {
   const hw = o.w / 2, t = WALL_T * 0.75;
   const b = o.axis === 'x' ? { x0: o.x - hw, x1: o.x + hw, z0: o.z - t, z1: o.z + t } : { x0: o.x - t, x1: o.x + t, z0: o.z - hw, z1: o.z + hw };

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import crypto from 'node:crypto';
 import { Game } from './public/shared/game.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -32,7 +33,32 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const newCode = () => { let c; do { c = Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join(''); } while (rooms.has(c)); return c; };
 const clean = (s, n) => String(s || '').replace(/[^\w \-'.]/g, '').trim().slice(0, n);
 
-function send(ws, m) { if (ws.readyState === 1) ws.send(JSON.stringify(m)); }
+function send(ws, m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+// ---- resuming: a dropped player keeps their place for a while and can come back ----------
+const GRACE_MATCH = 60_000, GRACE_LOBBY = 20_000;
+const sessions = new Map(); // token -> client
+function inMatch(client) { const r = client.room; return !!(r && r.game && (r.game.phase === 'setup' || r.game.phase === 'breakin')); }
+function dropped(client) {
+  if (client.gone) return;
+  client.ws = null;
+  if (!client.room) { sessions.delete(client.token); return; }
+  client.gone = Date.now();
+  const grace = inMatch(client) ? GRACE_MATCH : GRACE_LOBBY;
+  for (const m of client.room.members) if (m !== client) send(m.ws, { t: 'ev', k: 'away', secs: grace / 1000 });
+  client.graceTimer = setTimeout(() => { sessions.delete(client.token); client.gone = 0; leave(client); }, grace);
+}
+function resume(ws, held) {
+  clearTimeout(held.graceTimer); held.gone = 0;
+  if (held.ws && held.ws !== ws) { try { held.ws.close(); } catch { } }
+  held.ws = ws; ws.client = held; held.alive = true;
+  send(ws, { t: 'hello', id: held.id, token: held.token, resumed: true });
+  const room = held.room;
+  if (!room) return;
+  for (const m of room.members) if (m !== held) send(m.ws, { t: 'ev', k: 'back' });
+  if (inMatch(held)) send(ws, { t: 'state', ...room.game.full(held.id), resume: true });
+  else broadcastLobby(room);
+}
 
 function makeRoom(opts) {
   const room = { code: newCode(), members: [], game: null, policeTime: opts.policeTime, setupTime: opts.setupTime, public: !!opts.public, rematch: new Set(), timer: null };
@@ -86,14 +112,25 @@ function startMatch(room) {
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
 wss.on('connection', ws => {
-  const client = { id: 'p' + nextId++, ws, room: null, name: 'Player', role: null, alive: true };
-  ws.on('pong', () => { client.alive = true; });
-  send(ws, { t: 'hello', id: client.id });
+  const fresh = { id: 'p' + nextId++, token: crypto.randomBytes(12).toString('hex'), ws, room: null, name: 'Player', role: null, alive: true };
+  sessions.set(fresh.token, fresh);
+  ws.client = fresh;
+  ws.on('pong', () => { if (ws.client) ws.client.alive = true; });
+  send(ws, { t: 'hello', id: fresh.id, token: fresh.token });
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
+    const client = ws.client;
+    if (!client || client.ws !== ws) return;
     const room = client.room;
     switch (m.t) {
+      case 'resume': {
+        const held = typeof m.token === 'string' && sessions.get(m.token);
+        if (!held || held === client || !held.room) { send(ws, { t: 'resumeFail' }); return; }
+        if (!client.room) sessions.delete(client.token); // this connection's own fresh slot is not needed
+        resume(ws, held);
+        break;
+      }
       case 'create': {
         leave(client);
         const r = makeRoom({ policeTime: [120, 180, 240].includes(m.policeTime) ? m.policeTime : 180, setupTime: [60, 90, 120].includes(m.setupTime) ? m.setupTime : 90, public: !!m.public });
@@ -144,9 +181,8 @@ wss.on('connection', ws => {
       default: if (room && room.game) room.game.handle(client.id, m);
     }
   });
-  ws.on('close', () => leave(client));
+  ws.on('close', () => { const c = ws.client; if (c && c.ws === ws) dropped(c); });
   ws.on('error', () => {});
-  ws.client = client;
 });
 
 // keep connections alive behind Render's proxy and drop dead ones
