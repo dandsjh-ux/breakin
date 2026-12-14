@@ -1,0 +1,16 @@
+{
+  "name": "breakin",
+  "version": "1.0.0",
+  "description": "Break In: a 1v1 three.js first-person home-invasion game. One player defends, one breaks in.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

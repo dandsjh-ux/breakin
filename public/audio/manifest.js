@@ -1,0 +1,1 @@
+window.BI_CLIPS = [];

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05070d">
+<title>Break In</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%2305070d'/><path d='M14 30 32 14l18 16v20H14z' fill='none' stroke='%23e0b050' stroke-width='5'/><path d='M22 50 44 28' stroke='%23c03030' stroke-width='6' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }</script>
+<script src="audio/manifest.js" onerror="window.BI_CLIPS=[]"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<!-- ======== HUD ======== -->
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <div id="phase">SETUP</div>
+    <div id="timer">1:30</div>
+    <div id="subtimer"></div>
+  </div>
+  <div id="rolebox"><div id="roleName"></div><div id="objective"></div><div id="feed"></div></div>
+  <canvas id="minimap" width="200" height="200"></canvas>
+  <div id="crosshair"></div>
+  <div id="noise"></div>
+  <div id="prompt"></div>
+  <div id="progress"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" class="bg"/><circle cx="20" cy="20" r="16" class="fg" id="progressArc"/></svg></div>
+  <div id="bottom">
+    <div id="hpwrap"><div id="hplabel">HEALTH</div><div id="hpbar"><div id="hpfill"></div></div></div>
+    <div id="toolbar"></div>
+    <div id="budget"></div>
+  </div>
+  <button id="readyBtn" class="hudbtn">Ready ▸</button>
+  <div id="subtitle"></div>
+  <div id="binoc"></div>
+  <div id="hurt"></div>
+  <div id="paint"></div>
+  <div id="stunned">KNOCKED DOWN</div>
+  <div id="sirens"></div>
+  <div id="statusfx"></div>
+</div>
+
+<!-- ======== touch controls ======== -->
+<div id="touch" class="hidden">
+  <div id="joyZone"><div id="joyBase"><div id="joyKnob"></div></div></div>
+  <div id="lookZone"></div>
+  <div id="tbtns">
+    <button data-k="attack" class="tb big" id="tbAttack">⚔</button>
+    <button data-k="use" class="tb big" id="tbUse">✋</button>
+    <button data-k="tool" class="tb">⇄</button>
+    <button data-k="flash" class="tb">🔦</button>
+    <button data-k="crouch" class="tb" id="tbCrouch">⤓</button>
+    <button data-k="sprint" class="tb" id="tbSprint">»</button>
+    <button data-k="zoom" class="tb" id="tbZoom">🔭</button>
+    <button data-k="rotate" class="tb" id="tbRotate">⟳</button>
+    <button data-k="sell" class="tb" id="tbSell">$</button>
+    <button data-k="mark" class="tb" id="tbMark">📍</button>
+  </div>
+  <button id="tbPause" class="tb">❚❚</button>
+</div>
+
+<!-- ======== menus ======== -->
+<div id="menu" class="screen">
+  <div class="panel title">
+    <h1>BREAK<span>IN</span></h1>
+    <p class="tag">1 v 1. One breaks in. One holds the house.</p>
+    <label class="field">Your name <input id="nameIn" maxlength="16" placeholder="Player"></label>
+    <div class="btnrow">
+      <button id="quickBtn" class="primary">Quick Match</button>
+      <button id="createBtn">Create Room</button>
+    </div>
+    <div class="btnrow join">
+      <input id="codeIn" maxlength="4" placeholder="CODE" autocapitalize="characters">
+      <button id="joinBtn">Join Room</button>
+    </div>
+    <div class="sep">Practice against a bot</div>
+    <div class="btnrow">
+      <button id="soloInt">Play Intruder</button>
+      <button id="soloDef">Play Homeowner</button>
+    </div>
+    <div class="btnrow small">
+      <button id="howBtn">How to Play</button>
+      <button id="setBtn">Settings</button>
+      <button id="fsBtn">Fullscreen</button>
+    </div>
+    <div id="netStatus"></div>
+  </div>
+</div>
+
+<div id="lobby" class="screen hidden">
+  <div class="panel">
+    <h2>Room <span id="lobbyCode">----</span></h2>
+    <p class="hint">Share this code with your opponent.</p>
+    <div id="members"></div>
+    <div class="opts">
+      <label>Police arrive after <select id="policeSel"><option value="120">2 min</option><option value="180" selected>3 min</option><option value="240">4 min</option></select></label>
+      <label>Setup time <select id="setupSel"><option value="60">60 s</option><option value="90" selected>90 s</option><option value="120">120 s</option></select></label>
+    </div>
+    <div class="btnrow">
+      <button id="swapBtn">Swap Roles</button>
+      <button id="startBtn" class="primary">Start Match</button>
+    </div>
+    <button id="leaveBtn" class="link">Leave room</button>
+  </div>
+</div>
+
+<div id="how" class="screen hidden">
+  <div class="panel wide">
+    <h2>How to Play</h2>
+    <div class="cols">
+      <div>
+        <h3 class="int">The Intruder</h3>
+        <p>During <b>setup</b> you are held back at a distance (the red line). Case the house: use binoculars to spot barred windows, barricades, outside ladders and vines, and the glint of the prize.</p>
+        <p>When the break-in starts, get in any way you can and <b>take the valuables</b>. Once you are inside, the police are called. Get out before they arrive.</p>
+        <ul>
+          <li><b>Crowbar</b>: pry doors and windows (loud), smash glass and planks, disarm traps, fight.</li>
+          <li><b>Lockpick</b>: open locked doors quietly. Slow.</li>
+          <li><b>Bolt cutters</b>: cut through window bars.</li>
+          <li><b>Decoy</b>: throw it to make a fake noise. You have two.</li>
+          <li>Cut the power at the <b>fuse box</b> to plunge the house into darkness.</li>
+        </ul>
+        <p>The house has a <b>basement</b>, a ground floor and upper floors joined by <b>ladders</b>. Break into the basement through its small windows or the cellar door, or climb an outside <b>ladder or vines</b> to an upstairs window. Press <b>E</b> to climb.</p>
+      </div>
+      <div>
+        <h3 class="def">The Homeowner</h3>
+        <p>You have <b>$1600</b> and the setup time to fortify. Pick an item, then look at a window, door or the floor and click to place it. In setup you can sell items back.</p>
+        <ul>
+          <li><b>Bars</b>, <b>planks</b> and <b>deadbolts</b> slow them down.</li>
+          <li><b>Bear traps</b>, <b>nail boards</b>, <b>marbles</b> and <b>paint cans</b> hurt and hinder.</li>
+          <li>A <b>tripwire</b> reveals the intruder and speeds up the police.</li>
+          <li>Don't forget the <b>basement windows</b>, the <b>cellar door</b> and windows reachable by <b>ladders or vines</b>.</li>
+        </ul>
+        <p>Loud noises show up as red markers. Use the bat. If the intruder is knocked out, or the police arrive, you win.</p>
+      </div>
+    </div>
+    <div class="keys">
+      <span><kbd>WASD</kbd> move</span><span><kbd>Mouse</kbd> look</span><span><kbd>Shift</kbd> run (loud)</span><span><kbd>C</kbd> crouch</span>
+      <span><kbd>E</kbd> use / hold</span><span><kbd>Click</kbd> attack / place</span><span><kbd>Right click</kbd> binoculars</span>
+      <span><kbd>1-9</kbd> tools</span><span><kbd>F</kbd> flashlight</span><span><kbd>R</kbd> lock door / rotate</span><span><kbd>X</kbd> sell</span><span><kbd>T</kbd> mark</span><span><kbd>Enter</kbd> ready</span>
+    </div>
+    <p class="hint">On a tablet: left thumb moves, drag on the right to look, and use the buttons.</p>
+    <button class="back primary">Back</button>
+  </div>
+</div>
+
+<div id="settings" class="screen hidden">
+  <div class="panel">
+    <h2>Settings</h2>
+    <label class="row">Graphics <select id="qualSel"><option value="high">High</option><option value="low">Low (tablets)</option></select></label>
+    <label class="row">Look sensitivity <input id="sensIn" type="range" min="0.3" max="2.5" step="0.1"></label>
+    <label class="row">Volume <input id="volIn" type="range" min="0" max="1" step="0.05"></label>
+    <label class="row">Narrator <input id="narrIn" type="checkbox"></label>
+    <label class="row">Invert look <input id="invIn" type="checkbox"></label>
+    <button class="back primary">Done</button>
+  </div>
+</div>
+
+<div id="results" class="screen hidden">
+  <div class="panel">
+    <h2 id="resTitle">YOU WIN</h2>
+    <p id="resText"></p>
+    <div class="btnrow">
+      <button id="againBtn" class="primary">Rematch</button>
+      <button id="menuBtn">Main Menu</button>
+    </div>
+    <p class="hint" id="resHint"></p>
+  </div>
+</div>
+
+<div id="pause" class="screen hidden">
+  <div class="panel">
+    <h2>Paused</h2>
+    <p class="hint">The match keeps running.</p>
+    <div class="btnrow"><button id="resumeBtn" class="primary">Resume</button><button id="quitBtn">Quit Match</button></div>
+  </div>
+</div>
+
+<div id="loading" class="screen"><div class="panel"><h1>BREAK<span>IN</span></h1><p class="hint">Loading…</p></div></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
