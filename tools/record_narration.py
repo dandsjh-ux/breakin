@@ -37,8 +37,15 @@ def tts(key, text, voice):
         "Content-Type": "application/json",
         "X-Title": "Break In",
     })
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+    for attempt in range(6):  # the free tier sometimes answers 429/5xx: wait and retry
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                raise
+            print(f"    HTTP {e.code}, retrying...")
+            time.sleep(3 * (attempt + 1))
 
 
 def to_mp3(pcm, out):
