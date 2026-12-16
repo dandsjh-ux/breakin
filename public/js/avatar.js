@@ -140,6 +140,7 @@ export function makeViewModel(camera) {
   const lens = new THREE.Mesh(new THREE.CircleGeometry(0.026, 10), new THREE.MeshBasicMaterial({ color: 0x333333 })); lens.position.z = -0.101; lens.rotation.y = Math.PI; left.add(lens);
   let kind = '', swingT = 0, bobT = 0, workT = 0;
   return {
+    setVisible(v) { holder.visible = left.visible = v; },
     setTool(k, skin) {
       if (k === kind) return; kind = k; toolG.clear();
       hand.material.color.set(skin);

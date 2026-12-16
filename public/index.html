@@ -26,6 +26,8 @@
   <canvas id="minimap" width="200" height="200"></canvas>
   <div id="crosshair"></div>
   <div id="noise"></div>
+  <div id="goalPtr"><svg id="goalArrow" viewBox="0 0 40 40"><path d="M20 2 L35 34 L20 25 L5 34 Z"/></svg><div id="goalTxt"></div></div>
+  <div id="goalMark"></div>
   <div id="prompt"></div>
   <div id="progress"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" class="bg"/><circle cx="20" cy="20" r="16" class="fg" id="progressArc"/></svg></div>
   <div id="bottom">
@@ -77,6 +79,7 @@
       <button id="joinBtn">Join Room</button>
     </div>
     <div class="sep">Practice against a bot</div>
+    <label class="field prep">Time to prepare <select id="prepSel"><option value="60">1 min</option><option value="90">1 min 30</option><option value="120">2 min</option><option value="180">3 min</option><option value="240">4 min</option><option value="300">5 min</option></select></label>
     <div class="btnrow">
       <button id="soloInt">Play Intruder</button>
       <button id="soloDef">Play Homeowner</button>
@@ -97,7 +100,7 @@
     <div id="members"></div>
     <div class="opts">
       <label>Police arrive after <select id="policeSel"><option value="120">2 min</option><option value="180" selected>3 min</option><option value="240">4 min</option></select></label>
-      <label>Setup time <select id="setupSel"><option value="60">60 s</option><option value="90" selected>90 s</option><option value="120">120 s</option></select></label>
+      <label>Time to prepare <select id="setupSel"><option value="60">1 min</option><option value="90">1 min 30</option><option value="120">2 min</option><option value="180" selected>3 min</option><option value="240">4 min</option><option value="300">5 min</option></select></label>
     </div>
     <div class="btnrow">
       <button id="swapBtn">Swap Roles</button>
@@ -113,7 +116,7 @@
     <div class="cols">
       <div>
         <h3 class="int">The Intruder</h3>
-        <p>During <b>setup</b> you are held back at a distance (the red line). Case the house: use binoculars to spot barred windows, barricades, outside ladders and vines, and the glint of the prize.</p>
+        <p>During <b>setup</b> you are held back at a distance (the red line). Case the house: use binoculars to spot barred windows, barricades, outside stairs and vines, and the glint of the prize.</p>
         <p>You are tougher than the homeowner (150 health) and your crowbar hits harder than their bat.</p>
         <p>When the break-in starts, get in any way you can and <b>take the valuables</b>. Once you are inside, the police are called. Get out before they arrive.</p>
         <ul>
@@ -123,17 +126,17 @@
           <li><b>Decoy</b>: throw it to make a fake noise. You have two.</li>
           <li>Cut the power at the <b>fuse box</b> to plunge the house into darkness.</li>
         </ul>
-        <p>The house has a <b>basement</b>, a ground floor and upper floors joined by <b>ladders</b>. Break into the basement through its small windows or the cellar door, or climb an outside <b>ladder or vines</b> to an upstairs window. Press <b>E</b> to climb.</p>
+        <p>The house has a <b>basement</b>, a ground floor and upper floors joined by <b>staircases</b>: just walk up and down them. Break into the basement through its small windows or the cellar door, or take the outside <b>deck stairs</b> or climb the <b>vines</b> to an upstairs window. Press <b>E</b> at the bottom.</p>
         <p>Every room above the basement has a patch of <b>rotten floorboards</b>. Hold <b>E</b> with the crowbar to smash through, from above to drop down, or from below to climb up. It is very loud.</p>
       </div>
       <div>
         <h3 class="def">The Homeowner</h3>
-        <p>You have <b>$1600</b> and the setup time to fortify. Pick an item, then look at a window, door or the floor and click to place it. In setup you can sell items back.</p>
+        <p>You have <b>$1600</b> and the preparation time (up to 5 minutes) to fortify. The <b>★ arrow</b> at the top of your screen always points to the valuables, or to the stairs you need if they are on another floor. Pick an item, then look at a window, door or the floor and click to place it. In setup you can sell items back.</p>
         <ul>
           <li><b>Bars</b>, <b>planks</b> and <b>deadbolts</b> slow them down.</li>
           <li><b>Bear traps</b>, <b>nail boards</b>, <b>marbles</b> and <b>paint cans</b> hurt and hinder.</li>
           <li>A <b>tripwire</b> reveals the intruder and speeds up the police.</li>
-          <li>Don't forget the <b>basement windows</b>, the <b>cellar door</b> and windows reachable by <b>ladders or vines</b>.</li>
+          <li>Don't forget the <b>basement windows</b>, the <b>cellar door</b> and windows reachable by <b>outside stairs or vines</b>.</li>
         </ul>
         <p>Every loud noise (smashing, prying, decoys, traps going off) pins a <b>red sound tag</b> on your screen and your map. Use the bat. If the intruder is knocked out, or the police arrive, you win.</p>
       </div>

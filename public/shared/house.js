@@ -1,7 +1,7 @@
 // Procedural multi-storey house + neighbourhood generator. Pure ES module: runs in the browser
 // and in Node, so the server and both players build the exact same house from one seed.
 // Coordinates: x = east, z = south (the street is at +z), y = up. Units are metres.
-// Levels: 0 = basement, 1 = ground floor, 2.. = upper floors. Floors are joined by ladders.
+// Levels: 0 = basement, 1 = ground floor, 2.. = upper floors. Floors are joined by staircases.
 
 export const CELL = 6;          // one room is CELL x CELL
 export const LEVEL_H = 3;       // floor-to-floor height
@@ -12,6 +12,7 @@ export const DOOR_W = 1.1, DOOR_H = 2.2;
 export const WIN_W = 1.5, WIN_BOTTOM = 0.9, WIN_TOP = 2.1;
 export const BWIN_W = 1.1, BWIN_BOTTOM = 2.3, BWIN_TOP = 2.9; // basement hopper windows, just above the lawn
 export const ARCH_W = 2.2, ARCH_H = 2.4;
+export const STAIR_RUN = 3.6, STAIR_W = 1.05, STAIR_STEPS = 16; // a steep-ish but ordinary house stair
 export const floorY = l => FOUND + (l - 1) * LEVEL_H;
 
 export function rng(seed) {
@@ -176,42 +177,68 @@ export function generateHouse(seed) {
     });
   });
 
-  // ---- interior ladders: one between each pair of floors ---------------------------------
+  // ---- interior staircases: one straight flight between each pair of floors -----------------
+  // A flight runs along one wall of a room. Its footprint on the lower floor is also the stairwell
+  // opening in the floor above. You walk onto it from its bottom end (or the low steps beside it)
+  // and off its top end onto the floor above.
   const clear = Array.from({ length: levels }, () => []);  // keep-free circles per level
   for (const e of edges) if (e.hole) {
     const cx = e.axis === 'x' ? e.x + e.hole.off : e.x, cz = e.axis === 'z' ? e.z + e.hole.off : e.z;
     for (const s of [-1, 1]) clear[e.l].push({ x: cx + (e.axis === 'z' ? s * 0.9 : 0), z: cz + (e.axis === 'x' ? s * 0.9 : 0), r: 1.35 });
   }
-  let zoneK = 1; // relaxed if a ladder will not fit
+  let zoneK = 1; // relaxed if a staircase will not fit
   const inZone = (l, x, z, r) => clear[l].some(q => (q.x - x) ** 2 + (q.z - z) ** 2 < (q.r * zoneK + r) ** 2);
-  const ladders = [];
+  // never put a flight across a doorway (on either floor it touches)
+  const blocksDoor = (l, b, m) => edges.some(e => {
+    if (e.l !== l || !e.hole || e.hole.type === 'window') return false;
+    const cx = e.axis === 'x' ? e.x + e.hole.off : e.x, cz = e.axis === 'z' ? e.z + e.hole.off : e.z;
+    const nx = e.axis === 'z' ? 1 : 0, nz = e.axis === 'x' ? 1 : 0;
+    return [-0.75, 0, 0.75].some(k => { const px = cx + nx * k, pz = cz + nz * k; return px > b.x0 - m && px < b.x1 + m && pz > b.z0 - m && pz < b.z1 + m; });
+  });
+  const stairs = [];
   const usedCells = new Set();
-  for (let l = 0; l < levels - 1; l++) {
-    for (let t = 0; t < 400; t++) {
-      zoneK = t < 200 ? 1 : t < 300 ? 0.6 : 0.3;
-      const c = cells[cellAt(l, Math.floor(R() * cols), Math.floor(R() * rows))];
-      if (usedCells.has(c.c + ',' + c.r) && t < 150) continue;
-      const side = Math.floor(R() * 4); // 0 N, 1 S, 2 W, 3 E (the wall the ladder leans on)
-      const off = range(-1.8, 1.8);
-      const half = CELL / 2 - T / 2;
-      const dir = [[0, 1], [0, -1], [1, 0], [-1, 0]][side]; // into the room
-      const wx = side < 2 ? c.x + off : c.x + (side === 2 ? -half : half);
-      const wz = side < 2 ? c.z + (side === 0 ? -half : half) : c.z + off;
-      const bottom = { x: wx + dir[0] * 1.0, z: wz + dir[1] * 1.0 };
-      const top = { x: wx + dir[0] * 1.75, z: wz + dir[1] * 1.75 };
-      const holeC = { x: wx + dir[0] * 0.6, z: wz + dir[1] * 0.6 };
-      if (inZone(l, bottom.x, bottom.z, 0.6) || inZone(l + 1, holeC.x, holeC.z, 0.8) || inZone(l + 1, top.x, top.z, 0.5)) continue;
-      const across = 1.15, along = 1.1;
-      const hole = side < 2
-        ? { x0: wx - along / 2, x1: wx + along / 2, z0: Math.min(wz, wz + dir[1] * across), z1: Math.max(wz, wz + dir[1] * across) }
-        : { x0: Math.min(wx, wx + dir[0] * across), x1: Math.max(wx, wx + dir[0] * across), z0: wz - along / 2, z1: wz + along / 2 };
-      ladders.push({ id: ladders.length, l, cell: c.id, upCell: c.id + perLevel, x: wx + dir[0] * 0.2, z: wz + dir[1] * 0.2, dx: dir[0], dz: dir[1], bottom, top, hole });
-      usedCells.add(c.c + ',' + c.r);
-      clear[l].push({ x: bottom.x, z: bottom.z, r: 1.0 }, { x: wx + dir[0] * 0.3, z: wz + dir[1] * 0.3, r: 0.6 });
-      clear[l + 1].push({ x: holeC.x, z: holeC.z, r: 1.0 }, { x: top.x, z: top.z, r: 0.9 });
-      break;
+  const RUN = STAIR_RUN, STW = STAIR_W, half = CELL / 2 - T / 2;
+  const tryStair = (l, c, side, off, dir, strict) => {
+    const ax = side < 2 ? 'x' : 'z';
+    const mid = (ax === 'x' ? c.x : c.z) + off;
+    const s0 = mid - dir * RUN / 2, s1 = mid + dir * RUN / 2;
+    const wallq = ax === 'x' ? c.z + (side === 0 ? -half : half) : c.x + (side === 2 ? -half : half);
+    const inward = (side === 0 || side === 2) ? 1 : -1;
+    const w0 = Math.min(wallq, wallq + inward * STW), w1 = Math.max(wallq, wallq + inward * STW);
+    const qc = wallq + inward * STW / 2;
+    const P = (s, q) => ax === 'x' ? { x: s, z: q } : { x: q, z: s };
+    const b = ax === 'x' ? { x0: Math.min(s0, s1), x1: Math.max(s0, s1), z0: w0, z1: w1 } : { x0: w0, x1: w1, z0: Math.min(s0, s1), z1: Math.max(s0, s1) };
+    const bottom = P(s0 - dir * 0.5, qc), top = P(s1 + dir * 0.55, qc);
+    const circ = [0.12, 0.37, 0.63, 0.88].map(f => P(s0 + (s1 - s0) * f, qc));
+    if (strict) {
+      if (circ.some(p => inZone(l, p.x, p.z, 0.5) || inZone(l + 1, p.x, p.z, 0.5))) return null;
+      if (inZone(l, bottom.x, bottom.z, 0.4) || inZone(l + 1, top.x, top.z, 0.4)) return null;
     }
+    const m = strict ? 0.45 : 0.15;
+    if (blocksDoor(l, b, m) || blocksDoor(l + 1, b, m)) return null;
+    return {
+      id: stairs.length, l, cell: c.id, upCell: c.id + perLevel, ax, dir, s0, s1, w0, w1, wallq, roomq: wallq + inward * STW, inward,
+      ...b, bottom, top, circ, rise: LEVEL_H,
+    };
+  };
+  for (let l = 0; l < levels - 1; l++) {
+    let st = null;
+    for (let t = 0; t < 1500 && !st; t++) {
+      zoneK = t < 700 ? 1 : t < 1100 ? 0.6 : 0.3;
+      const c = cells[cellAt(l, Math.floor(R() * cols), Math.floor(R() * rows))];
+      if (usedCells.has(c.c + ',' + c.r) && t < 500) continue;
+      st = tryStair(l, c, Math.floor(R() * 4), range(-0.3, 0.3), R() < 0.5 ? 1 : -1, true);
+    }
+    // last resort: sweep every spot, keeping only the doorway rule
+    for (const c of cells) for (let side = 0; side < 4 && !st; side++) for (const dir of [1, -1]) if (!st && c.l === l) st = tryStair(l, c, side, 0, dir, false);
+    if (!st) continue;
+    stairs.push(st);
+    usedCells.add(cells[st.cell].c + ',' + cells[st.cell].r);
+    for (const p of st.circ) { clear[l].push({ x: p.x, z: p.z, r: 0.8 }); clear[l + 1].push({ x: p.x, z: p.z, r: 0.8 }); }
+    clear[l].push({ x: st.bottom.x, z: st.bottom.z, r: 0.9 });
+    clear[l + 1].push({ x: st.top.x, z: st.top.z, r: 0.9 });
   }
+  zoneK = 1;
 
   // weak floor spots: one patch of rotten boards in every room above the basement. The intruder can
   // smash through from above (and drop down) or from below (and climb up).
@@ -219,12 +246,12 @@ export function generateHouse(seed) {
   const hatches = [];
   for (const c of cells) {
     if (c.l < 1) continue;
-    const ladderHole = h => ladders.some(L => (L.l + 1 === c.l || L.l + 2 === c.l) && h.x + HATCH / 2 + 0.6 > L.hole.x0 && h.x - HATCH / 2 - 0.6 < L.hole.x1 && h.z + HATCH / 2 + 0.6 > L.hole.z0 && h.z - HATCH / 2 - 0.6 < L.hole.z1);
+    const stairHole = h => stairs.some(L => (L.l === c.l || L.l + 1 === c.l || L.l + 2 === c.l) && h.x + HATCH / 2 + 0.6 > L.x0 && h.x - HATCH / 2 - 0.6 < L.x1 && h.z + HATCH / 2 + 0.6 > L.z0 && h.z - HATCH / 2 - 0.6 < L.z1);
     let spot = null;
     for (let t = 0; t < 160 && !spot; t++) {
       zoneK = t < 80 ? 1 : t < 120 ? 0.6 : 0.3;
       const h = { x: c.x + range(-2.1, 2.1), z: c.z + range(-2.1, 2.1) };
-      if (ladderHole(h) || inZone(c.l, h.x, h.z, 1.0)) continue;
+      if (stairHole(h) || inZone(c.l, h.x, h.z, 1.0)) continue;
       // below: keep off doorways (relaxed later), and never stack over another weak spot
       if (hatches.some(q => q.l === c.l - 1 && Math.hypot(q.x - h.x, q.z - h.z) < 2.0)) continue;
       if (t < 100 && inZone(c.l - 1, h.x, h.z, 0.9)) continue;
@@ -241,29 +268,44 @@ export function generateHouse(seed) {
   }
   zoneK = 1;
 
-  // outside climbs: ladders and vine trellises up to upper-floor windows
+  // outside climbs up to upper-floor windows: wooden deck stairs to a landing outside a first-floor
+  // window (never at the front), or vine trellises anywhere
   const climbs = [];
   {
     const ups = openings.filter(o => o.l >= 2 && o.ext && o.type === 'window');
     for (let i = ups.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [ups[i], ups[j]] = [ups[j], ups[i]]; }
     const want = 1 + Math.floor(R() * 3); // 1-3 ways up
+    const cel = openings.find(q => q.cellar);
+    const segD = (p, a, b) => { const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / L2)); return Math.hypot(p.x - a.x - t * dx, p.z - a.z - t * dz); };
     for (const o of ups) {
       if (climbs.length >= want) break;
       if (climbs.some(c => Math.hypot(c.x - o.x, c.z - o.z) < 4)) continue; // one per spot
-      const cel = openings.find(q => q.cellar);
       if (cel && Math.hypot(cel.x - o.x, cel.z - o.z) < 3.8) continue; // keep clear of the cellar steps
-      const kind = R() < 0.5 ? 'ladder' : 'vines';
-      o.climb = climbs.length;
-      climbs.push({
+      const side = edges[o.edge].side;
+      let kind = o.l === 2 && side !== 'S' && R() < 0.6 ? 'stairs' : 'vines';
+      const n = { x: o.nx, z: o.nz }, at = d => ({ x: o.x + n.x * d, z: o.z + n.z * d });
+      const C = {
         id: climbs.length, kind, op: o.i, l: o.l, x: o.x, z: o.z, nx: o.nx, nz: o.nz, axis: o.axis,
-        foot: { x: o.x + o.nx * (kind === 'ladder' ? 1.3 : 0.15), z: o.z + o.nz * (kind === 'ladder' ? 1.3 : 0.15) },
-        bottom: { x: o.x + o.nx * 1.9, z: o.z + o.nz * 1.9 },
-        perch: { x: o.x + o.nx * 0.6, z: o.z + o.nz * 0.6 },
-        inside: { x: o.x - o.nx * 0.9, z: o.z - o.nz * 0.9 },
-        time: kind === 'ladder' ? 2.2 : 4.0, // vines are slower to climb
-      });
+        perch: at(0.6), inside: { x: o.x - o.nx * 0.9, z: o.z - o.nz * 0.9 },
+      };
+      if (kind === 'stairs') {
+        // landing 1.25 m deep against the wall, then a straight flight out into the yard
+        const rise = floorY(o.l), LAND = 1.25, run = Math.round(rise / 0.19) * 0.265;
+        const top = at(LAND + T / 2), low = at(LAND + T / 2 + run);
+        const bad = (cel && segD(cellarOf(cel), top, low) < 2.6) || climbs.some(c => c.kind === 'stairs' && segD(c.flight.low, top, low) < 3) ||
+          low.x < x0 - 8 || low.x > x0 + W + 8 || low.z < z0 - 9 || low.z > z0 + D + 8;
+        if (bad) kind = C.kind = 'vines';
+        else Object.assign(C, {
+          rise, land: { d0: T / 2, d1: T / 2 + LAND, hw: 0.85 }, flight: { top, low, run, w: 1.0, steps: Math.round(rise / 0.19) },
+          bottom: at(LAND + T / 2 + run + 0.75), perchY: rise, time: 3.2,
+        });
+      }
+      if (C.kind === 'vines') Object.assign(C, { foot: at(0.15), bottom: at(1.9), perchY: floorY(o.l) - 0.3, time: 4.0 });
+      o.climb = climbs.length;
+      climbs.push(C);
     }
   }
+  function cellarOf(op) { return { x: op.x + op.nx * 1.2, z: op.z + op.nz * 1.2 }; }
 
   // ---- wall boxes ---------------------------------------------------------------------------
   const walls = [];
@@ -291,7 +333,7 @@ export function generateHouse(seed) {
   // ---- room types + goal --------------------------------------------------------------------
   const adj = new Map(cells.map(c => [c.id, []]));
   for (const e of edges) if (!e.ext && e.hole) { adj.get(e.a).push(e.b); adj.get(e.b).push(e.a); }
-  for (const L of ladders) { adj.get(L.cell).push(L.upCell); adj.get(L.upCell).push(L.cell); }
+  for (const L of stairs) { adj.get(L.cell).push(L.upCell); adj.get(L.upCell).push(L.cell); }
   const frontCell = frontEdge.a >= 0 ? frontEdge.a : frontEdge.b;
   const bfs = start => {
     const d = new Map([[start, 0]]), q = [start];
@@ -300,7 +342,7 @@ export function generateHouse(seed) {
   };
   const fromFront = bfs(frontCell);
   const gl = R() < 0.3 ? 0 : R() < 0.35 ? 1 : top; // which floor the valuables are on
-  const onLevel = cells.filter(c => c.l === gl && c.id !== frontCell && !ladders.some(L => L.cell === c.id || L.upCell === c.id));
+  const onLevel = cells.filter(c => c.l === gl && c.id !== frontCell && !stairs.some(L => L.cell === c.id || L.upCell === c.id));
   const pool0 = onLevel.length ? onLevel : cells.filter(c => c.l === gl);
   const maxD = Math.max(...pool0.map(c => fromFront.get(c.id) ?? 0));
   const goalCell = pick(pool0.filter(c => (fromFront.get(c.id) ?? 0) >= maxD - 1));
@@ -321,7 +363,7 @@ export function generateHouse(seed) {
   });
   // goal pedestal first
   let goal = null, best = -1e9;
-  for (let t = 0; t < 160; t++) { // the spot furthest from doorways, ladders and weak floor
+  for (let t = 0; t < 160; t++) { // the spot furthest from doorways, stairs and weak floor
     const x = goalCell.x + range(-2.0, 2.0), z = goalCell.z + range(-2.0, 2.0);
     const score = Math.min(...clear[gl].map(q => Math.hypot(q.x - x, q.z - z) - q.r - 0.45));
     if (score > best) { best = score; goal = { x, z }; }
@@ -387,9 +429,14 @@ export function generateHouse(seed) {
   const cellarOp = openings[cellarEdge.opening];
   const cellar = { op: cellarOp.i, x: cellarOp.x + cellarOp.nx * 1.0, z: cellarOp.z + cellarOp.nz * 1.0, nx: cellarOp.nx, nz: cellarOp.nz,
     outside: { x: cellarOp.x + cellarOp.nx * 2.6, z: cellarOp.z + cellarOp.nz * 2.6 }, inside: { x: cellarOp.x - cellarOp.nx * 0.9, z: cellarOp.z - cellarOp.nz * 0.9 } };
-  const keepOut = [ // yard spots that must stay clear (cellar bulkhead, outside ladder)
+  const keepOut = [ // yard spots that must stay clear (cellar bulkhead, outside stairs)
     { x: cellar.x, z: cellar.z, r: 2.6 }, ...climbs.map(c => ({ x: c.bottom.x, z: c.bottom.z, r: 2.2 })),
   ];
+  for (const c of climbs) if (c.kind === 'stairs') for (let f = 0; f <= 1.001; f += 0.2) {
+    const a = c.flight.top, b = c.flight.low;
+    keepOut.push({ x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, r: 1.5 });
+  }
+  for (const c of climbs) if (c.kind === 'stairs') keepOut.push({ x: c.x + c.nx * 0.7, z: c.z + c.nz * 0.7, r: 1.6 });
 
   const trees = [];
   const freeOfHouse = (x, z, m) => x < x0 - m || x > x0 + W + m || z < z0 - m || z > z0 + D + m;
@@ -428,7 +475,25 @@ export function generateHouse(seed) {
   const colliders = [];
   for (const w of walls) if (w.full) colliders.push({ l: w.l, x0: w.x - w.sx / 2, x1: w.x + w.sx / 2, z0: w.z - w.sz / 2, z1: w.z + w.sz / 2 });
   for (const f of furniture) if (f.h > 0.3) colliders.push({ l: f.l, x0: f.x - f.w / 2, x1: f.x + f.w / 2, z0: f.z - f.d / 2, z1: f.z + f.d / 2 });
-  for (const L of ladders) colliders.push({ l: L.l + 1, ...L.hole }); // don't walk into the hole upstairs
+  // staircases: the high part of a flight blocks the floor it stands on (you can only step onto its
+  // low end), and the stairwell blocks the floor above except where the flight arrives
+  for (const L of stairs) {
+    for (const c of stairBlocks(L)) colliders.push(c);
+  }
+  // outside deck stairs: the flight is solid where it is too low to walk under; landing posts
+  for (const c of climbs) if (c.kind === 'stairs') {
+    const { top, low, run, w } = c.flight, ax = c.axis === 'x';
+    const dA = c.land.d1 + run * 0.4, dB = c.land.d1 + run;
+    const p = d => ({ x: c.x + c.nx * d, z: c.z + c.nz * d });
+    const a = p(dA), b = p(dB);
+    if (ax) colliders.push({ l: 1, x0: c.x - w / 2 - 0.05, x1: c.x + w / 2 + 0.05, z0: Math.min(a.z, b.z), z1: Math.max(a.z, b.z) });
+    else colliders.push({ l: 1, x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), z0: c.z - w / 2 - 0.05, z1: c.z + w / 2 + 0.05 });
+    for (const s of [-1, 1]) {
+      const q = p(c.land.d1 - 0.08), px = q.x + (ax ? s * c.land.hw : 0), pz = q.z + (ax ? 0 : s * c.land.hw);
+      colliders.push({ l: 1, x0: px - 0.1, x1: px + 0.1, z0: pz - 0.1, z1: pz + 0.1 });
+    }
+    void top; void low;
+  }
   // outside, the whole house footprint blocks the yard (its ground-floor walls do that already)
   for (const t of trees) colliders.push({ l: 1, x0: t.x - 0.3 * t.s, x1: t.x + 0.3 * t.s, z0: t.z - 0.3 * t.s, z1: t.z + 0.3 * t.s });
   colliders.push({ l: 1, x0: car.x - 1.0, x1: car.x + 1.0, z0: car.z - 2.2, z1: car.z + 2.2 });
@@ -445,7 +510,7 @@ export function generateHouse(seed) {
   };
 
   return {
-    seed, cols, rows, levels, W, D, x0, z0, cells, edges, openings, walls, furniture, goal, fuse, ladders, climbs, cellar, caseZone, hatches,
+    seed, cols, rows, levels, W, D, x0, z0, cells, edges, openings, walls, furniture, goal, fuse, stairs, climbs, cellar, caseZone, hatches,
     lot, street, world, path, drive, trees, bushes, neighbors, lamps, flicker, car, mailbox,
     colliders, spawn, frontCell, goalCell: goalCell.id, perLevel,
   };
@@ -460,9 +525,37 @@ export function roomAt(h, l, x, z) {
 export function insideHouse(h, x, z, m = 0.25) {
   return x > h.x0 + m && x < h.x0 + h.W - m && z > h.z0 + m && z < h.z0 + h.D - m;
 }
-// height of the floor under a point (the lawn is at 0)
+// ---- staircases ----------------------------------------------------------------------------
+// progress up a flight at a point: 0 at the bottom edge, 1 at the top edge
+export function stairT(L, x, z) { return ((L.ax === 'x' ? x : z) - L.s0) / (L.s1 - L.s0); }
+// lateral position across a flight: 0 at the wall, 1 at the open (room) side
+export function stairQ(L, x, z) { return ((L.ax === 'x' ? z : x) - L.wallq) / (L.roomq - L.wallq); }
+export function onStairFoot(L, x, z, m = 0) { return x > L.x0 - m && x < L.x1 + m && z > L.z0 - m && z < L.z1 + m; }
+// the stair (on level l) whose footprint holds this point, if any
+export function stairAt(h, l, x, z) { for (const L of h.stairs) if (L.l === l && onStairFoot(L, x, z)) return L; return null; }
+// a point on a flight from (t along, q across)
+export function stairPt(L, t, q = 0.5) {
+  const s = L.s0 + (L.s1 - L.s0) * t, w = L.wallq + (L.roomq - L.wallq) * q;
+  return L.ax === 'x' ? { x: s, z: w } : { x: w, z: s };
+}
+// collider boxes for a flight: under its high part (lower floor) and around the stairwell (upper floor)
+export const STAIR_ENTER = 0.3, STAIR_TOP_OPEN = 0.86;
+export function stairBlocks(L) {
+  const box = (l, t0, t1, q0, q1) => {
+    const a = stairPt(L, t0, q0), b = stairPt(L, t1, q1);
+    return { l, x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), z0: Math.min(a.z, b.z), z1: Math.max(a.z, b.z) };
+  };
+  return [
+    box(L.l, STAIR_ENTER, 1, 0, 1),                // under the stairs
+    box(L.l + 1, 0, STAIR_TOP_OPEN, 0, 1.06),      // the stairwell, with its railing
+    box(L.l + 1, STAIR_TOP_OPEN, 1, 0.96, 1.08),  // the railing along the top steps
+  ];
+}
+
+// height of the floor under a point (the lawn is at 0; on a flight it is the step height)
 export function groundY(h, l, x, z) {
   if (l === 1 && !insideHouse(h, x, z, -0.05)) return 0;
+  if (h.stairs) { const L = stairAt(h, l, x, z); if (L) return floorY(l) + Math.max(0, Math.min(1, stairT(L, x, z))) * L.rise; }
   return floorY(l);
 }
 

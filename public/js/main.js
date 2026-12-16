@@ -1,8 +1,8 @@
 // Break In: client. Menus, networking (online or local practice), first-person controls for
 // keyboard+mouse and touch, interaction, HUD and the render loop.
 import * as THREE from 'three';
-import { generateHouse, insideHouse, roomAt, openingBox, hatchBox, passable, walkable, groundY, floorY, FOUND, LEVEL_H } from '../shared/house.js';
-import { Game, ITEMS, TIMES, BUDGET, MAXHP } from '../shared/game.js';
+import { generateHouse, insideHouse, roomAt, openingBox, hatchBox, passable, walkable, groundY, floorY, FOUND, LEVEL_H, STAIR_W, stairT, stairQ, stairPt, onStairFoot, STAIR_ENTER, STAIR_TOP_OPEN } from '../shared/house.js';
+import { Game, ITEMS, TIMES, BUDGET, MAXHP, DEFAULT_SETUP, SETUP_TIMES } from '../shared/game.js';
 import { buildWorld, makeGhost } from './world.js';
 import { makeAvatar, makeViewModel } from './avatar.js';
 import { initAudio, sfx, step, setListener, updateAmbience, say, setSubtitleEl, setNarration, setVolume } from './audio.js';
@@ -13,7 +13,7 @@ const isTouch = /[?&]touch=1/.test(location.search) || matchMedia('(pointer: coa
 if (isTouch) document.body.classList.add('touch');
 
 // ---------------------------------------------------------------- settings
-const settings = Object.assign({ name: '', quality: isTouch ? 'low' : 'high', sens: 1, volume: 0.9, narration: true, invert: false },
+const settings = Object.assign({ name: '', quality: isTouch ? 'low' : 'high', sens: 1, volume: 0.9, narration: true, invert: false, prep: DEFAULT_SETUP },
   JSON.parse(localStorage.getItem('breakin.settings') || '{}'));
 const saveSettings = () => localStorage.setItem('breakin.settings', JSON.stringify(settings));
 
@@ -23,7 +23,8 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: settings.quality =
 renderer.setPixelRatio(Math.min(devicePixelRatio, settings.quality === 'high' ? 1.75 : 1));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.1;
+if (settings.quality === 'high') { renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; }
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 400);
 camera.rotation.order = 'YXZ';
@@ -89,7 +90,7 @@ class LocalNet {
     this.local = true;
     const botRole = role === 'intruder' ? 'defender' : 'intruder';
     this.game = new Game({
-      seed: Math.floor(Math.random() * 2 ** 31), policeTime: 180, setupTime: 90,
+      seed: Math.floor(Math.random() * 2 ** 31), policeTime: 180, setupTime: SETUP_TIMES.includes(settings.prep) ? settings.prep : DEFAULT_SETUP,
       out: (id, m) => { if (id === 'me') S.inbox.push(JSON.parse(JSON.stringify(m))); else this.bot && this.bot.onMsg(m); },
     });
     this.game.addPlayer('me', role, settings.name || 'You');
@@ -143,7 +144,7 @@ function showMenu() {
   $('hud').classList.add('hidden'); $('touch').classList.add('hidden');
   if (document.pointerLockElement) document.exitPointerLock();
   teardownMatch();
-  if (!menuWorld) { menuWorld = buildWorld(scene, generateHouse(1234567), { quality: settings.quality }); menuWorld.setPower(true); }
+  if (!menuWorld) { menuWorld = buildWorld(scene, generateHouse(1234567), { quality: settings.quality, renderer }); menuWorld.setPower(true); }
   showScreen('menu');
 }
 function name() { return ($('nameIn').value || '').trim().slice(0, 16) || 'Player'; }
@@ -151,9 +152,11 @@ $('nameIn').value = settings.name;
 $('nameIn').onchange = () => { settings.name = name(); saveSettings(); };
 const clickSfx = () => { initAudio(); sfx('beep', null, 0.5); };
 $('quickBtn').onclick = () => { clickSfx(); connectOnline(() => S.net.send({ t: 'quick', name: name() })); };
-$('createBtn').onclick = () => { clickSfx(); connectOnline(() => S.net.send({ t: 'create', name: name(), role: 'intruder', policeTime: 180, setupTime: 90 })); };
+$('createBtn').onclick = () => { clickSfx(); connectOnline(() => S.net.send({ t: 'create', name: name(), role: 'intruder', policeTime: 180, setupTime: DEFAULT_SETUP })); };
 $('joinBtn').onclick = () => { clickSfx(); const code = $('codeIn').value.trim().toUpperCase(); if (code.length !== 4) { $('netStatus').textContent = 'Enter the 4-letter room code.'; return; } connectOnline(() => S.net.send({ t: 'join', name: name(), code })); };
 $('codeIn').onkeydown = e => { if (e.key === 'Enter') $('joinBtn').onclick(); };
+$('prepSel').value = String(settings.prep);
+$('prepSel').onchange = () => { settings.prep = +$('prepSel').value; saveSettings(); };
 $('soloInt').onclick = () => { clickSfx(); startSolo('intruder'); };
 $('soloDef').onclick = () => { clickSfx(); startSolo('defender'); };
 $('howBtn').onclick = () => { clickSfx(); showScreen('how'); };
@@ -197,7 +200,7 @@ function showLobby(m) {
   const rows = m.members.map(x => `<div class="member ${x.role}"><span>${esc(x.name)}${x.id === m.you ? ' (you)' : ''}${x.host ? ' ★' : ''}</span><span class="r">${x.role === 'intruder' ? 'Intruder' : 'Homeowner'}</span></div>`);
   if (m.members.length < 2) rows.push('<div class="member empty"><span>Waiting for an opponent…</span></div>');
   $('members').innerHTML = rows.join('');
-  $('policeSel').value = m.policeTime; $('setupSel').value = m.setupTime;
+  $('policeSel').value = m.policeTime; $('setupSel').value = String(m.setupTime);
   $('policeSel').disabled = $('setupSel').disabled = !host;
   $('startBtn').disabled = !host || m.members.length < 2;
   $('startBtn').textContent = host ? 'Start Match' : 'Host starts the match';
@@ -217,7 +220,8 @@ function teardownMatch() {
   if (S.world) { S.world.dispose(); S.world = null; }
   if (S.remote) { scene.remove(S.remote.group); S.remote = null; }
   if (S.ghost) { scene.remove(S.ghost); S.ghost = null; }
-  S.H = null; S.traps.clear(); S.noises = []; S.marks = []; S.hold = null; S.hatches = null; S.climb = null; S.perch = null;
+  S.H = null; S.traps.clear(); S.noises = []; S.marks = []; S.hold = null; S.hatches = null; S.climb = null; S.perch = null; S.me.stair = null;
+  $('goalPtr').classList.remove('on'); $('goalMark').classList.remove('on');
 }
 function beginMatch(m) {
   if (menuWorld) { menuWorld.dispose(); menuWorld = null; }
@@ -228,7 +232,7 @@ function beginMatch(m) {
   S.budget = m.budget; S.power = m.power; S.policeTime = m.policeTime; S.setupTime = m.setupTime; S.setup = m.setupTime;
   S.police = null; S.decoys = m.decoys; S.ready = false; S.lastHp = MAXHP[m.role] || 100; S.lowSaid = false; S.goalSpotted = false; S.knownTraps = new Set();
   S.visited = new Set(); S.said = {}; S.results = null;
-  S.world = buildWorld(scene, S.H, { quality: settings.quality, role: S.role });
+  S.world = buildWorld(scene, S.H, { quality: settings.quality, role: S.role, renderer });
   S.ops.forEach((s, i) => S.world.setOp(i, s));
   for (const t of m.traps) { S.traps.set(t.id, t); S.world.addTrap(t, S.role === 'defender'); }
   S.world.setPower(S.power);
@@ -236,7 +240,7 @@ function beginMatch(m) {
   const sp = S.H.spawn[S.role];
   S.colsByLevel = Array.from({ length: S.H.levels }, (_, l) => S.H.colliders.filter(c => c.l === l));
   S.climb = null; S.perch = null;
-  Object.assign(S.me, { l: sp.l, y: groundY(S.H, sp.l, sp.x, sp.z), x: sp.x, z: sp.z, yaw: S.role === 'intruder' ? Math.atan2(sp.x, sp.z) : sp.ry, pitch: 0, hp: MAXHP[S.role] || 100, crouch: false, sprint: false, flash: false, stun: false, root: false, slow: false, blind: false, slip: false });
+  Object.assign(S.me, { stair: null, l: sp.l, y: groundY(S.H, sp.l, sp.x, sp.z), x: sp.x, z: sp.z, yaw: S.role === 'intruder' ? Math.atan2(sp.x, sp.z) : sp.ry, pitch: 0, hp: MAXHP[S.role] || 100, crouch: false, sprint: false, flash: false, stun: false, root: false, slow: false, blind: false, slip: false });
   S.pendingLobby = null;
   S.me.tool = S.role === 'intruder' ? 'crowbar' : 'bat';
   const other = m.players.find(p => p.id !== m.you);
@@ -272,6 +276,7 @@ function beginMatch(m) {
   if (m.resume && m.me) { // back after a disconnect: pick up exactly where we were
     const r = m.me;
     Object.assign(S.me, { x: r.x, z: r.z, y: r.y ?? groundY(S.H, r.l, r.x, r.z), l: r.l ?? 1, yaw: r.ry ?? S.me.yaw, hp: r.hp ?? 100, tool: r.tool || S.me.tool });
+    { const L = S.H.stairs.find(L => L.l === S.me.l && onStairFoot(L, S.me.x, S.me.z)); S.me.stair = L ? L.id : null; }
     S.lastHp = S.me.hp;
     S.setup = m.setupLeft ?? S.setup; S.police = m.police ?? null;
     if (r.ready || S.phase !== 'setup') { S.ready = true; $('readyBtn').classList.add('hidden'); }
@@ -281,6 +286,7 @@ function beginMatch(m) {
     updateObjective();
     return;
   }
+  if (S.role === 'defender') toast(`Your ${S.H.goal.name} is in the ${S.H.cells[S.H.goal.room].type}, ${floorName(S.H.goal.l)}. Follow the ★ arrow.`);
   say(S.role === 'defender' ? 'setup_def' : 'setup_int', { priority: 2 });
   setTimeout(() => S.mode === 'match' && S.phase === 'setup' && say(S.role === 'defender' ? 'setup_def_tip' : 'setup_int_tip'), 400);
 }
@@ -291,10 +297,10 @@ function rebuildDyn() {
 function updateObjective() {
   let t;
   if (S.role === 'intruder') {
-    t = S.phase === 'setup' ? 'Case the house from a distance. Find a way in (doors, windows, the cellar, ladders, vines) and spot the prize.'
+    t = S.phase === 'setup' ? 'Case the house from a distance. Find a way in (doors, windows, the cellar, outside stairs, vines) and spot the prize.'
       : `Break in and take the ${S.H.goal.name}.` + (S.police != null ? ' Get it before the police arrive!' : '');
   } else {
-    t = S.phase === 'setup' ? `Fortify the house. Protect the ${S.H.goal.name} (★ on your map).`
+    t = S.phase === 'setup' ? `Fortify the house. Protect the ${S.H.goal.name} on the ${floorName(S.H.goal.l)}. Follow the ★ arrow.`
       : 'Stop the intruder. Hold out until the police arrive, or knock them out.';
   }
   $('objective').textContent = t;
@@ -725,8 +731,12 @@ function movePlayer(dt) {
   const moving = Math.hypot(vx, vz) > 0.1;
   const ox = me.x, oz = me.z;
   let x = me.x + vx * dt, z = me.z + vz * dt;
-  const boxes = S.colsByLevel[me.l].concat(S.dyn.filter(b => b.l === me.l));
-  for (let k = 0; k < 2; k++) [x, z] = collide(x, z, 0.32, boxes);
+  const onSt = me.stair != null ? H.stairs[me.stair] : null;
+  if (onSt) [x, z] = stairMove(onSt, x, z);
+  else {
+    const boxes = S.colsByLevel[me.l].concat(S.dyn.filter(b => b.l === me.l));
+    for (let k = 0; k < 2; k++) [x, z] = collide(x, z, 0.32, boxes);
+  }
   // intruder must stay off the property during setup
   if (S.role === 'intruder' && S.phase === 'setup') { // casing: you may not get close until the break-in
     const L = H.caseZone, m = 0;
@@ -738,6 +748,7 @@ function movePlayer(dt) {
   }
   const W = H.world;
   x = Math.max(W.x0, Math.min(W.x1, x)); z = Math.max(W.z0, Math.min(W.z1, z));
+  if (me.stair == null) enterStair(x, z);
   me.x = x; me.z = z; me.moving = moving; me.y = groundY(H, me.l, x, z);
   // footsteps
   S.stepAcc += Math.hypot(x - ox, z - oz);
@@ -745,7 +756,33 @@ function movePlayer(dt) {
   const r = roomAt(H, me.l, x, z); if (r >= 0) S.visited.add(r);
 }
 
-// ---------------------------------------------------------------- floors, ladders, climbing
+// ---------------------------------------------------------------- floors, stairs, climbing
+// walking on a flight: you are held between the wall and the banister; walk off the top onto the
+// floor above, or off the bottom (or the low side) back onto this floor
+function stairMove(L, x, z) {
+  const me = S.me, pad = 0.3 / STAIR_W;
+  const t = stairT(L, x, z), q = stairQ(L, x, z);
+  if (t > 1) { me.stair = null; me.l = L.l + 1; const p = stairPt(L, t, Math.max(pad, Math.min(1 - pad, q))); return [p.x, p.z]; }
+  if (t < 0 || (t < STAIR_ENTER && q > 1)) { me.stair = null; return [x, z]; }
+  const p = stairPt(L, t, Math.max(pad, Math.min(1 - pad, q)));
+  return [p.x, p.z];
+}
+function enterStair(x, z) {
+  const me = S.me;
+  for (const L of S.H.stairs) {
+    if (!onStairFoot(L, x, z)) continue;
+    const t = stairT(L, x, z);
+    if (me.l === L.l && t <= STAIR_ENTER + 0.03) { me.stair = L.id; return; }
+    if (me.l === L.l + 1 && t >= STAIR_TOP_OPEN - 0.03) { me.stair = L.id; me.l = L.l; return; }
+  }
+}
+const floorName = l => l === 0 ? 'basement' : l === 1 ? 'ground floor' : l === 2 ? 'first floor (upstairs)' : `floor ${l} (top floor)`;
+const floorShort = l => l === 0 ? 'BASEMENT' : l === 1 ? 'GROUND FLOOR' : l === 2 ? 'FIRST FLOOR' : `FLOOR ${l}`;
+// the route up an outside deck staircase: across to its bottom step, up the flight, onto the landing
+function deckPath(C, from) {
+  const f = C.flight;
+  return [from, { x: f.low.x, y: 0.05, z: f.low.z }, { x: f.top.x, y: C.rise, z: f.top.z }, { x: C.perch.x, y: C.rise, z: C.perch.z }];
+}
 function levelAtY(y) { return y < FOUND - 0.3 ? 0 : Math.min(S.H.levels - 1, 1 + Math.floor((y - FOUND + 0.3) / LEVEL_H)); }
 const NOISE_T = 5;
 const near = (a, b, r) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2 < r * r;
@@ -761,21 +798,25 @@ function moveOption() {
     return null;
   }
   const opts = [];
-  for (const L of H.ladders) {
-    if (me.l === L.l && near(me, L.bottom, 1.2)) opts.push({ d: L.bottom, label: 'Climb the ladder up', go: () => startClimb({ ...L.top, l: L.l + 1 }, 1.1) });
-    const hc = { x: (L.hole.x0 + L.hole.x1) / 2, z: (L.hole.z0 + L.hole.z1) / 2 };
-    if (me.l === L.l + 1 && near(me, hc, 1.5)) opts.push({ d: hc, label: 'Climb down the ladder', go: () => startClimb({ ...L.bottom, l: L.l }, 1.1) });
-  }
   H.hatches.forEach((h, i) => {
     if (!S.hatches[i]) return;
     if (me.l === h.l && near(me, h, 1.35)) opts.push({ d: h, label: 'Drop down through the hole', go: () => startClimb({ x: h.x, z: h.z, l: h.l - 1 }, 0.7) });
     if (me.l === h.l - 1 && near(me, h, 1.2)) opts.push({ d: h, label: 'Climb up through the hole', go: () => startClimb({ ...h.up, l: h.l }, 1.6) });
   });
   for (const C of H.climbs) {
-    const what = C.kind === 'ladder' ? 'ladder' : 'vines';
+    const deck = C.kind === 'stairs';
     const open = passable(H.openings[C.op], S.ops[C.op]);
-    if (outside && near(me, C.bottom, 1.7)) opts.push({ d: C.bottom, label: open ? `Climb the ${what} and in` : `Climb the ${what} to the window`, go: () => open ? startClimb({ ...C.inside, l: C.l }, C.time + 0.6) : startClimb({ ...C.perch, l: C.l, perch: C.id }, C.time) });
-    if (me.l === C.l && open && near(me, C.inside, 1.3)) opts.push({ d: C.inside, label: `Climb out and down the ${what}`, go: () => startClimb({ ...C.bottom, l: 1 }, C.time + 0.6) });
+    if (outside && near(me, C.bottom, 1.7)) {
+      const up = deck ? deckPath(C, { x: me.x, y: me.y, z: me.z }) : null;
+      const label = deck ? (open ? 'Go up the steps and climb in' : 'Go up the steps to the window') : (open ? 'Climb the vines and in' : 'Climb the vines to the window');
+      opts.push({ d: C.bottom, label, go: () => open
+        ? startClimb({ ...C.inside, l: C.l }, C.time + 0.6, up && up.concat([{ x: C.inside.x, y: floorY(C.l), z: C.inside.z }]))
+        : startClimb({ ...C.perch, l: C.l, perch: C.id }, C.time, up) });
+    }
+    if (me.l === C.l && open && near(me, C.inside, 1.3)) {
+      const down = deck ? [{ x: me.x, y: me.y, z: me.z }, ...deckPath(C, null).slice(1).reverse(), { x: C.bottom.x, y: 0, z: C.bottom.z }] : null;
+      opts.push({ d: C.inside, label: deck ? 'Climb out and go down the steps' : 'Climb out and down the vines', go: () => startClimb({ ...C.bottom, l: 1 }, C.time + 0.6, down) });
+    }
   }
   for (const o of H.openings) {
     if (!o.ext || o.l !== 0 || !passable(o, S.ops[o.i])) continue;
@@ -792,33 +833,50 @@ function moveOption() {
   opts.sort((a, b) => ((a.d.x - me.x) ** 2 + (a.d.z - me.z) ** 2) - ((b.d.x - me.x) ** 2 + (b.d.z - me.z) ** 2));
   return opts[0];
 }
-function startClimb(to, dur) {
+function startClimb(to, dur, path) {
   const me = S.me;
-  const ty = to.perch != null ? floorY(to.l) - 0.3 : groundY(S.H, to.l, to.x, to.z);
-  S.climb = { fx: me.x, fy: me.y, fz: me.z, tx: to.x, ty, tz: to.z, tl: to.l, perch: to.perch, t: 0, dur, stepT: 0 };
-  S.perch = null; S.hold = null; me.crouch = false;
-  sfx('creak', null, 0.5);
+  const ty = to.perch != null ? S.H.climbs[to.perch].perchY : groundY(S.H, to.l, to.x, to.z);
+  let pts = null, total = 0;
+  if (path) { // follow a set route (outside deck stairs) instead of rising straight up
+    pts = path.map(p => p ? { ...p } : { x: me.x, y: me.y, z: me.z });
+    pts[0] = { x: me.x, y: me.y, z: me.z };
+    for (let i = 1; i < pts.length; i++) { total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z); pts[i].s = total; }
+    pts[0].s = 0;
+  }
+  S.climb = { fx: me.x, fy: me.y, fz: me.z, tx: to.x, ty, tz: to.z, tl: to.l, perch: to.perch, t: 0, dur, stepT: 0, pts, total };
+  S.perch = null; S.hold = null; me.crouch = false; me.stair = null;
+  sfx(path ? 'wood' : 'creak', null, 0.35);
 }
 function climbDown() {
   const C = S.H.climbs[S.perch];
-  startClimb({ ...C.bottom, l: 1 }, C.time * 0.7);
+  if (C.kind === 'stairs') {
+    const down = [null, ...deckPath(C, null).slice(1, 3).reverse(), { x: C.bottom.x, y: 0, z: C.bottom.z }];
+    startClimb({ ...C.bottom, l: 1 }, C.time * 0.8, down);
+  } else startClimb({ ...C.bottom, l: 1 }, C.time * 0.7);
 }
 function updateClimb(dt) {
   const me = S.me, c = S.climb;
   c.t += dt;
   const k = Math.min(1, c.t / c.dur), e = k * k * (3 - 2 * k);
-  // rise (or drop) first, then move across, so you go up the ladder and not through the floor
-  const up = c.ty > c.fy;
-  const kv = up ? Math.min(1, e * 1.25) : Math.max(0, e * 1.25 - 0.25), kh = up ? Math.max(0, e * 1.25 - 0.25) : Math.min(1, e * 1.25);
-  me.y = c.fy + (c.ty - c.fy) * kv;
-  me.x = c.fx + (c.tx - c.fx) * kh; me.z = c.fz + (c.tz - c.fz) * kh;
+  if (c.pts) { // walk the route at a steady pace
+    const sd = k * c.total; let i = 1;
+    while (i < c.pts.length - 1 && c.pts[i].s < sd) i++;
+    const a = c.pts[i - 1], b = c.pts[i], f = b.s > a.s ? (sd - a.s) / (b.s - a.s) : 1;
+    me.x = a.x + (b.x - a.x) * f; me.y = a.y + (b.y - a.y) * f; me.z = a.z + (b.z - a.z) * f;
+  } else {
+    // rise (or drop) first, then move across, so you go up the vines and not through the floor
+    const up = c.ty > c.fy;
+    const kv = up ? Math.min(1, e * 1.25) : Math.max(0, e * 1.25 - 0.25), kh = up ? Math.max(0, e * 1.25 - 0.25) : Math.min(1, e * 1.25);
+    me.y = c.fy + (c.ty - c.fy) * kv;
+    me.x = c.fx + (c.tx - c.fx) * kh; me.z = c.fz + (c.tz - c.fz) * kh;
+  }
   me.moving = true; me.sprint = false;
   c.stepT -= dt; if (c.stepT <= 0) { c.stepT = 0.32; step(null, true, 0.5); }
   if (k >= 1) {
     me.l = c.tl; me.x = c.tx; me.z = c.tz; me.y = c.ty;
     S.perch = c.perch != null ? c.perch : null;
     S.climb = null;
-    if (S.perch != null) toast(isTouch ? 'On the ladder. Crouch to climb down.' : 'On the ladder. C to climb down.');
+    if (S.perch != null) { const w = S.H.climbs[S.perch].kind === 'stairs' ? 'On the landing.' : 'On the vines.'; toast(isTouch ? `${w} Crouch to go back down.` : `${w} C to go back down.`); }
   }
 }
 
@@ -1017,6 +1075,46 @@ function updateHud(dt) {
   S.noises = S.noises.filter(n => n.t > 0);
 }
 
+// ---------------------------------------------------------------- treasure guide (homeowner)
+// an arrow at the top of the screen and a marker in the world, pointing at the valuables, or at the
+// stairs you need when they are on another floor
+function guideTarget() {
+  const H = S.H, me = S.me, g = H.goal;
+  const here = me.stair != null ? H.stairs[me.stair] : null;
+  if (here) return g.l > here.l
+    ? { p: { x: here.top.x, z: here.top.z }, y: floorY(here.l + 1), hint: 'Keep going up ▲' }
+    : { p: { x: here.bottom.x, z: here.bottom.z }, y: floorY(here.l), hint: 'Keep going down ▼' };
+  if (me.l === 1 && !insideHouse(H, me.x, me.z, -0.2)) {
+    const fd = H.openings.find(o => o.front);
+    return { p: { x: fd.x + fd.nx * 0.8, z: fd.z + fd.nz * 0.8 }, y: FOUND, hint: 'Go back inside: front door' };
+  }
+  if (me.l === g.l) return { p: { x: g.x, z: g.z }, y: g.y - 1.15, goal: true, hint: '' };
+  if (me.l < g.l) { const L = H.stairs.find(L => L.l === me.l); if (L) return { p: L.bottom, y: floorY(me.l), hint: `Take the stairs UP ▲ (${g.l - me.l} floor${g.l - me.l > 1 ? 's' : ''})` }; }
+  else { const L = H.stairs.find(L => L.l === me.l - 1); if (L) return { p: L.top, y: floorY(me.l), hint: `Take the stairs DOWN ▼ (${me.l - g.l} floor${me.l - g.l > 1 ? 's' : ''})` }; }
+  return { p: { x: g.x, z: g.z }, y: g.y - 1.15, goal: true, hint: '' };
+}
+function updateGuide() {
+  const on = S.role === 'defender' && (S.phase === 'setup' || S.phase === 'breakin') && !!S.H;
+  $('goalPtr').classList.toggle('on', on);
+  if (!on) { $('goalMark').classList.remove('on'); return; }
+  const H = S.H, me = S.me, g = H.goal, T = guideTarget();
+  const dx = T.p.x - me.x, dz = T.p.z - me.z, dist = Math.hypot(dx, dz);
+  let rel = Math.atan2(-dx, -dz) - me.yaw; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+  $('goalArrow').style.transform = `rotate(${-rel}rad)`;
+  const sameFloor = T.goal;
+  $('goalPtr').classList.toggle('there', sameFloor && dist < 2.2);
+  $('goalTxt').innerHTML = `<b>★ ${esc(g.name)}</b> · ${floorShort(g.l)} · ${esc(H.cells[g.room].type)}<br><span>${sameFloor ? (dist < 2.2 ? 'You are guarding it' : `${Math.round(dist)} m ahead`) : `${T.hint} · ${Math.round(dist)} m`}</span>`;
+  // marker in the world
+  const mk = $('goalMark');
+  tmpV.set(T.p.x, T.y + (T.goal ? 1.6 : 1.4), T.p.z).project(camera);
+  const vis = tmpV.z < 1 && Math.abs(tmpV.x) < 1.05 && Math.abs(tmpV.y) < 1.05 && dist > 1.2;
+  mk.classList.toggle('on', vis);
+  if (vis) {
+    mk.style.left = ((tmpV.x + 1) / 2 * innerWidth) + 'px'; mk.style.top = ((1 - tmpV.y) / 2 * innerHeight) + 'px';
+    mk.innerHTML = T.goal ? `<b>★</b><span>${Math.round(dist)}m</span>` : `<b>${g.l > me.l || (me.stair != null && g.l > H.stairs[me.stair].l) ? '▲' : '▼'}</b><span>STAIRS ${Math.round(dist)}m</span>`;
+  }
+}
+
 // minimap
 const mm = $('minimap'), mctx = mm.getContext('2d');
 function drawMinimap() {
@@ -1057,10 +1155,20 @@ function drawMinimap() {
     if (o.axis === 'x') c.fillRect(a - l / 2, b - 2, l, 4); else c.fillRect(a - 2, b - l / 2, 4, l);
     if (D && s.state === 'locked') { c.fillStyle = '#ffd050'; c.fillRect(a - 1.5, b - 1.5, 3, 3); }
   });
-  // ladders (inside) and climbs (outside)
-  c.fillStyle = '#d8b060';
-  for (const L of H.ladders) if (L.l === VL || L.l + 1 === VL) { const [a, b] = P(L.x, L.z); c.fillRect(a - 2.5, b - 2.5, 5, 5); }
-  if (VL === 1 || D) for (const C of H.climbs) { const [a, b] = P(C.bottom.x, C.bottom.z); c.fillStyle = C.kind === 'ladder' ? '#d8d8d8' : '#50a050'; c.fillRect(a - 2, b - 2, 4, 4); }
+  // staircases (inside: treads, with an arrow pointing up the flight) and climbs (outside)
+  for (const L of H.stairs) if (L.l === VL || L.l + 1 === VL) {
+    const [a, b] = P(L.x0, L.z0), [d, e] = P(L.x1, L.z1);
+    c.fillStyle = 'rgba(216,176,96,.35)'; c.fillRect(a, b, d - a, e - b);
+    c.strokeStyle = '#d8b060'; c.lineWidth = 1;
+    for (let k = 1; k < 8; k++) { const p0 = stairPt(L, k / 8, 0), p1 = stairPt(L, k / 8, 1), [u0, v0] = P(p0.x, p0.z), [u1, v1] = P(p1.x, p1.z); c.beginPath(); c.moveTo(u0, v0); c.lineTo(u1, v1); c.stroke(); }
+    const pa = stairPt(L, 0.15), pb = stairPt(L, 0.85), [ua, va] = P(pa.x, pa.z), [ub, vb] = P(pb.x, pb.z);
+    c.strokeStyle = '#fff0c0'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(ua, va); c.lineTo(ub, vb); c.stroke();
+    const ang = Math.atan2(vb - va, ub - ua); c.beginPath(); c.moveTo(ub, vb); c.lineTo(ub - Math.cos(ang - 0.5) * 4, vb - Math.sin(ang - 0.5) * 4); c.moveTo(ub, vb); c.lineTo(ub - Math.cos(ang + 0.5) * 4, vb - Math.sin(ang + 0.5) * 4); c.stroke();
+  }
+  if (VL === 1 || D) for (const C of H.climbs) {
+    if (C.kind === 'stairs') { const [a, b] = P(C.flight.top.x, C.flight.top.z), [d, e] = P(C.flight.low.x, C.flight.low.z); c.strokeStyle = '#c8a070'; c.lineWidth = 4; c.beginPath(); c.moveTo(a, b); c.lineTo(d, e); c.stroke(); }
+    else { const [a, b] = P(C.bottom.x, C.bottom.z); c.fillStyle = '#50a050'; c.fillRect(a - 2, b - 2, 4, 4); }
+  }
   if (VL === 1) { const [a, b] = P(H.cellar.x, H.cellar.z); c.strokeStyle = '#a0a090'; c.lineWidth = 1; c.strokeRect(a - 4, b - 4, 8, 8); }
   // fuse
   if (H.fuse && VL === 1) { const [a, b] = P(H.fuse.x, H.fuse.z); c.fillStyle = S.power ? '#e0e040' : '#ff3030'; c.fillRect(a - 3, b - 3, 6, 6); }
@@ -1092,8 +1200,8 @@ function drawMinimap() {
   if (S.remote && D && S.reveal) { const p = S.remote.group.position, [a, b] = P(p.x, p.z); c.fillStyle = '#ff3030'; c.beginPath(); c.arc(a, b, 4, 0, 7); c.fill(); }
   // which floor
   c.fillStyle = 'rgba(255,255,255,.8)'; c.font = 'bold 11px system-ui, sans-serif';
-  c.fillText(VL === 0 ? 'BASEMENT' : VL === 1 ? 'GROUND FLOOR' : `FLOOR ${VL}`, 6, 14);
-  if ((D || S.goalSpotted) && H.goal.l !== VL) c.fillText(`★ ${H.goal.l === 0 ? 'basement' : H.goal.l === 1 ? 'ground floor' : 'floor ' + H.goal.l}`, 6, 28);
+  c.fillText(floorShort(VL), 6, 14);
+  if ((D || S.goalSpotted) && H.goal.l !== VL) { c.fillStyle = '#ffd050'; c.fillText(`★ ${floorShort(H.goal.l)} ${H.goal.l > VL ? '▲' : '▼'}`, 6, 28); }
   // me
   { const [a, b] = P(S.me.x, S.me.z); c.save(); c.translate(a, b); c.rotate(-S.me.yaw); c.fillStyle = D ? '#8cc8ff' : '#ff7a7a'; c.beginPath(); c.moveTo(0, -6); c.lineTo(4.5, 5); c.lineTo(-4.5, 5); c.closePath(); c.fill(); c.restore(); }
 }
@@ -1130,6 +1238,7 @@ function tickFrame(now) {
   if (S.net && !S.net.local && !S.reconnecting && (S.mode === 'match' || S.mode === 'lobby') && S.net.ws.readyState === 1) { S.resumeT = (S.resumeT || 0) - dt; if (S.resumeT <= 0) { S.resumeT = 5; saveResume(); } }
   while (S.inbox.length) handle(S.inbox.shift());
 
+  viewModel.setVisible(S.mode === 'match' && !!S.world);
   if (S.mode === 'match' && S.world) {
     const me = S.me;
     S.swingCd -= dt;
@@ -1171,18 +1280,19 @@ function tickFrame(now) {
     setListener(me.x, me.z, me.yaw);
     const indoor = insideHouse(S.H, me.x, me.z, -0.2) || (me.l !== 1 && S.perch == null) ? 1 : 0;
     updateAmbience(dt, { indoor, siren: S.police != null ? Math.max(0, Math.min(1, 1 - S.police / 75)) : (S.phase === 'over' && S.results === 'police' ? 1 : 0), low: me.hp > 0 && me.hp < 0.35 * (MAXHP[S.role] || 100) && S.phase === 'breakin' });
-    S.world.update(dt, t, camera.position);
+    S.world.update(dt, t, camera.position, indoor);
     // lightning
     S.lightningT -= dt;
     if (S.lightningT <= 0) { S.lightningT = 25 + Math.random() * 40; S.world.lightningFlash = 0.3; setTimeout(() => sfx('thunder', null, indoor ? 0.5 : 0.9), 900 + Math.random() * 2000); }
     updateHud(dt);
+    updateGuide();
     mmT -= dt; if (mmT <= 0) { mmT = 0.1; drawMinimap(); }
   } else if (menuWorld) {
     menuT += dt * 0.05;
     camera.position.set(Math.sin(menuT) * 30, 7 + Math.sin(menuT * 2) * 1.5, Math.cos(menuT) * 30 + 4);
     camera.fov = 60; camera.updateProjectionMatrix();
     camera.rotation.set(0, 0, 0); camera.lookAt(0, 2, 0);
-    menuWorld.update(dt, t, camera.position);
+    menuWorld.update(dt, t, camera.position, 0);
     flashlight.intensity = 0;
     if (S.inited) updateAmbience(dt, {});
   }

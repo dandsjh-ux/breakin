@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
-import { Game } from './public/shared/game.js';
+import { Game, SETUP_TIMES, DEFAULT_SETUP } from './public/shared/game.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PORT = process.env.PORT || 8790;
@@ -133,7 +133,7 @@ wss.on('connection', ws => {
       }
       case 'create': {
         leave(client);
-        const r = makeRoom({ policeTime: [120, 180, 240].includes(m.policeTime) ? m.policeTime : 180, setupTime: [60, 90, 120].includes(m.setupTime) ? m.setupTime : 90, public: !!m.public });
+        const r = makeRoom({ policeTime: [120, 180, 240].includes(m.policeTime) ? m.policeTime : 180, setupTime: SETUP_TIMES.includes(m.setupTime) ? m.setupTime : DEFAULT_SETUP, public: !!m.public });
         join(r, client, clean(m.name, 16) || 'Player', m.role === 'defender' ? 'defender' : 'intruder');
         break;
       }
@@ -147,7 +147,7 @@ wss.on('connection', ws => {
       case 'quick': {
         leave(client);
         let r = [...rooms.values()].find(r => r.public && r.members.length === 1 && !r.game);
-        if (!r) r = makeRoom({ policeTime: 180, setupTime: 90, public: true });
+        if (!r) r = makeRoom({ policeTime: 180, setupTime: DEFAULT_SETUP, public: true });
         join(r, client, clean(m.name, 16) || 'Player', m.role);
         break;
       }
@@ -161,7 +161,7 @@ wss.on('connection', ws => {
       case 'settings': {
         if (!room || room.game || room.members[0] !== client) return;
         if ([120, 180, 240].includes(m.policeTime)) room.policeTime = m.policeTime;
-        if ([60, 90, 120].includes(m.setupTime)) room.setupTime = m.setupTime;
+        if (SETUP_TIMES.includes(m.setupTime)) room.setupTime = m.setupTime;
         broadcastLobby(room);
         break;
       }

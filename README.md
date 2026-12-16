@@ -10,8 +10,10 @@ A 1v1 first-person three.js game. One player is the **intruder** trying to break
 
 ## The house
 
-- At least three floors: a **basement**, a ground floor and one or two upper floors, joined by interior **ladders**.
-- Ways in: front and back doors, ground-floor windows, small **basement windows**, a **cellar door** at the bottom of an outside stairwell, and upstairs windows reached by an outside **ladder** or **vines**.
+- At least three floors: a **basement**, a ground floor and one or two upper floors, joined by interior **staircases** you walk up and down.
+- Ways in: front and back doors, ground-floor windows, small **basement windows**, a **cellar door** at the bottom of an outside stairwell, and upstairs windows reached by outside **deck stairs** or **vines**.
+- Prep time before the break-in is adjustable from 1 to 5 minutes (3 minutes by default).
+- The homeowner gets a **★ arrow** pointing to the treasure, with its floor and which way to take the stairs.
 - A fuse box outside: cutting it kills the lights.
 - Every room above the basement has a patch of rotten floorboards. The intruder can smash through with the crowbar (loud) to drop down, or smash up through the ceiling and climb up.
 
@@ -35,7 +37,7 @@ If a player's connection drops or they close the page, the server holds their pl
 | Click attack / place, right click binoculars | Attack button, zoom button |
 | 1–9 or wheel: tools, F flashlight | Tool and flashlight buttons |
 | R lock door / rotate tripwire, X sell back, T mark | Rotate, sell and mark buttons |
-| C while on an outside ladder: climb down | Crouch button |
+| C on the outside stairs or vines: climb down | Crouch button |
 
 Add `?touch=1` to the URL to force the touch controls.
 

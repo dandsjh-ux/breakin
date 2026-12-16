@@ -5,6 +5,11 @@
 import { generateHouse, insideHouse, roomAt, groundY } from './house.js';
 
 export const BUDGET = 1600;
+// how long the homeowner gets to fortify (and the intruder to case the house) before the break-in
+export const SETUP_TIMES = [60, 90, 120, 180, 240, 300];
+export const DEFAULT_SETUP = 180;
+// if the intruder still has not got in this long into the break-in, a neighbour calls the police
+export const NEIGHBOR_TIME = 240;
 export const ITEMS = {
   bars:     { name: 'Window Bars',     cost: 150, on: 'window', key: '2', desc: 'Steel bars. Need bolt cutters or a long, loud pry.' },
   planks:   { name: 'Plank Barricade', cost: 100, on: 'opening', key: '3', desc: 'Boards nailed over a door or window. Four crowbar hits.' },
@@ -34,7 +39,7 @@ function segDist(px, pz, ax, az, bx, bz) {
 }
 
 export class Game {
-  constructor({ seed, out, policeTime = 180, setupTime = 90 }) {
+  constructor({ seed, out, policeTime = 180, setupTime = 180 }) {
     this.seed = seed;
     this.house = generateHouse(seed);
     this.out = out;
@@ -402,7 +407,7 @@ export class Game {
         const onLot = intr.x > H.lot.x0 && intr.x < H.lot.x1 && intr.z > H.lot.z0 && intr.z < H.lot.z1;
         if (onLot && intr.sprint && intr.moving && intr.noiseT <= 0) { intr.noiseT = 0.9; this.noise(intr.x, intr.z, 1, 'steps', intr.l); }
       }
-      if (!this.entered && this.police == null && this.breakinT > 150) {
+      if (!this.entered && this.police == null && this.breakinT > NEIGHBOR_TIME) {
         this.police = 90; this.ev('neighbor', { police: 90 });
       }
       if (this.police != null) {

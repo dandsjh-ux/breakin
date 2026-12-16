@@ -1,6 +1,6 @@
 // Practice opponents for solo play. They run in the browser next to a local Game and talk to it
 // with the same messages a real player sends.
-import { CELL, rng, roomAt, insideHouse, groundY, floorY, passable } from '../shared/house.js';
+import { CELL, rng, roomAt, insideHouse, groundY, floorY, passable, stairPt } from '../shared/house.js';
 import { ITEMS, TIMES } from '../shared/game.js';
 
 const d2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
@@ -16,10 +16,11 @@ function navGraph(H) {
     links[e.a].push({ to: e.b, from: pa, there: pb, op: e.opening });
     links[e.b].push({ to: e.a, from: pb, there: pa, op: e.opening });
   });
-  for (const L of H.ladders) { // ladders join a room to the room above
+  for (const L of H.stairs) { // a staircase joins a room to the room above: walk up the flight
     const lo = { ...L.bottom, l: L.l }, hi = { ...L.top, l: L.l + 1 };
-    links[L.cell].push({ to: L.upCell, from: lo, there: { ...hi, climb: 1.1 } });
-    links[L.upCell].push({ to: L.cell, from: hi, there: { ...lo, climb: 1.1 } });
+    const foot = { ...stairPt(L, 0.04), l: L.l }, head = { ...stairPt(L, 0.97), l: L.l };
+    links[L.cell].push({ to: L.upCell, from: lo, via: [foot, head], there: { ...hi, climb: 0.05, stair: true } });
+    links[L.upCell].push({ to: L.cell, from: hi, via: [{ ...head, climb: 0.05 }, foot], there: { ...lo, stair: true } });
   }
   return links;
 }
@@ -51,7 +52,7 @@ class BotBase {
     const w = this.wp[0], p = this.me;
     if (w.l != null && w.l !== p.l) {
       Object.assign(p, { x: w.x, z: w.z, l: w.l });
-      this.perched = !!w.perch; this.wp.shift();
+      this.perched = !!w.perch; this.perchY = w.perchY; this.wp.shift();
       this.busy = w.climb || 1; this.task = () => {};
       return;
     }
@@ -70,7 +71,7 @@ class BotBase {
   face(t) { const p = this.me; p.ry = Math.atan2(-(t.x - p.x), -(t.z - p.z)); }
   pushPos(moving, extra = {}) {
     const p = this.me;
-    const y = this.perched ? floorY(p.l) - 0.3 : groundY(this.H, p.l, p.x, p.z);
+    const y = this.perched ? (this.perchY ?? floorY(p.l) - 0.3) : groundY(this.H, p.l, p.x, p.z);
     this.send({ t: 'pos', x: p.x, z: p.z, y, l: p.l, ry: p.ry, rx: 0, moving, tool: extra.tool || p.tool, flash: extra.flash ?? !this.g.power, crouch: false, sprint: !!extra.sprint });
   }
   // build a waypoint list from my room to a target room (inside the house)
@@ -79,7 +80,7 @@ class BotBase {
     const path = from < 0 ? null : roomPath(this.links, from, toRoom);
     if (!path) return false;
     this.wp = [];
-    for (const l of path) { this.wp.push({ ...l.from, op: l.op }); this.wp.push({ ...l.there }); }
+    for (const l of path) { this.wp.push({ ...l.from, op: l.op }); if (l.via) for (const v of l.via) this.wp.push({ ...v }); this.wp.push({ ...l.there }); }
     if (finalPt) this.wp.push(finalPt);
     return true;
   }
@@ -123,7 +124,7 @@ export class DefenderBot extends BotBase {
     // around the goal room's entrances
     for (const l of this.links[goalRoom]) {
       const k = kinds[Math.floor(R() * kinds.length)];
-      if (l.there.climb) continue;
+      if (l.there.climb || l.there.stair) continue;
       if (ITEMS[k].cost <= g.budget) buy({ kind: k, x: l.from.x + (R() - 0.5) * 0.6, z: l.from.z + (R() - 0.5) * 0.6, a: l.from.x === l.there.x ? 0 : Math.PI / 2 }, l.from);
     }
     for (let i = 0; i < 12 && g.budget >= 40; i++) {
@@ -212,7 +213,7 @@ export class IntruderBot extends BotBase {
   chooseEntry() {
     const g = this.g;
     const cost = o => { const s = g.ops[o.i]; let k = 0; if (s.reinf === 'bars') k += 9; if (s.reinf === 'planks') k += 5; if (o.type === 'door') k += s.state === 'locked' ? (s.bolt ? 8 : 5) : 1; else k += 2; return k + this.R() * 3; };
-    // ground-floor doors and windows, basement windows, the cellar door, and upper windows with a ladder or vines
+    // ground-floor doors and windows, basement windows, the cellar door, and upper windows with stairs or vines
     const ext = this.H.openings.filter(o => o.ext && (o.l <= 1 || o.climb != null)).sort((a, b) => cost(a) - cost(b) + (a.climb != null ? 2 : 0) - (b.climb != null ? 2 : 0));
     return ext[0];
   }
@@ -285,10 +286,10 @@ export class IntruderBot extends BotBase {
     const o = this.chooseEntry();
     this.entry = o;
     const H = this.H;
-    if (o.climb != null) { // walk to the foot of the ladder/vines, then climb to the window
+    if (o.climb != null) { // walk to the foot of the stairs/vines, then climb to the window
       const C = H.climbs[o.climb];
       this.wp = this.outsideRoute({ x: C.bottom.x, z: C.bottom.z });
-      this.wp.push({ x: C.perch.x, z: C.perch.z, l: C.l, climb: C.time, perch: true });
+      this.wp.push({ x: C.perch.x, z: C.perch.z, l: C.l, climb: C.time, perch: true, perchY: C.perchY });
     } else if (o.cellar) this.wp = this.outsideRoute({ ...H.cellar.outside });
     else this.wp = this.outsideRoute({ x: o.x + o.nx * 0.9, z: o.z + o.nz * 0.9 });
     this.state = 'toEntry';

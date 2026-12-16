@@ -142,3 +142,22 @@ body.touch #budget { bottom: auto; top: 172px; right: 18px; font-size: 22px; }
 body.touch #subtitle { bottom: 80px; font-size: 15px; }
 
 @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } h1 { font-size: 46px; } #rolebox { max-width: 50vw; } }
+
+/* ---------- treasure guide (homeowner) ---------- */
+#goalPtr { position: absolute; top: 88px; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 10px;
+  background: rgba(10,14,24,.62); border: 1px solid rgba(255,208,80,.45); border-radius: 12px; padding: 6px 14px 6px 8px; text-shadow: 0 1px 3px #000; }
+#goalPtr.on { display: flex; }
+#goalArrow { width: 38px; height: 38px; flex: none; transition: transform .08s linear; filter: drop-shadow(0 0 6px rgba(255,200,60,.7)); }
+#goalArrow path { fill: #ffd050; stroke: #5a3a00; stroke-width: 1.5; stroke-linejoin: round; }
+#goalPtr.there #goalArrow { opacity: .35; }
+#goalTxt { font-size: 12px; line-height: 1.35; color: #e8dcc0; white-space: nowrap; }
+#goalTxt b { color: #ffd050; letter-spacing: .5px; }
+#goalTxt span { color: #fff; font-weight: 700; font-size: 13px; }
+#goalMark { position: absolute; transform: translate(-50%, -100%); display: none; flex-direction: column; align-items: center; pointer-events: none; text-shadow: 0 1px 4px #000; }
+#goalMark.on { display: flex; }
+#goalMark b { font-size: 26px; color: #ffd050; line-height: 1; filter: drop-shadow(0 0 6px rgba(255,200,60,.8)); animation: goalBob 1.2s ease-in-out infinite alternate; }
+#goalMark span { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #ffe8a8; background: rgba(60,40,0,.7); padding: 1px 6px; border-radius: 4px; }
+@keyframes goalBob { to { transform: translateY(-5px); } }
+body.touch #goalPtr { top: 84px; }
+body.touch #readyBtn { top: 150px; }
+.field.prep { flex-direction: row; align-items: center; justify-content: center; gap: 10px; margin: 4px 0 10px; }
